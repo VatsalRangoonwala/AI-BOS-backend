@@ -20,6 +20,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/customers"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
@@ -76,6 +77,10 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	orderService := orders.NewService(orderRepo)
 	orderHandler := orders.NewHandler(orderService)
 
+	invoiceRepo := invoices.NewRepository(database.RawPool())
+	invoiceService := invoices.NewService(invoiceRepo)
+	invoiceHandler := invoices.NewHandler(invoiceService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
@@ -83,6 +88,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		Products:  catalogHandler.ProductRoutes(),
 		Inventory: catalogHandler.InventoryRoutes(),
 		Orders:    orderHandler.Routes(),
+		Invoices:  invoiceHandler.Routes(),
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())

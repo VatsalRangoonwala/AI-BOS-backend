@@ -1238,6 +1238,314 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/businesses/{businessId}/invoices:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listInvoices
+      summary: List invoices
+      description: Returns a paginated list of invoices for the active business with optional search, status, customer, and date filters.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Search query matching invoice number, reference, or customer name.
+          schema:
+            type: string
+        - name: status
+          in: query
+          description: Filter by invoice status.
+          schema:
+            $ref: "#/components/schemas/InvoiceStatus"
+        - name: customerId
+          in: query
+          description: Filter invoices belonging to a specific customer.
+          schema:
+            type: string
+            format: uuid
+        - name: orderId
+          in: query
+          description: Filter invoices linked to a specific order.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          description: Inclusive lower bound for invoiceDate (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Inclusive upper bound for invoiceDate (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: Maximum number of invoices to return (1-100).
+          schema:
+            type: integer
+            default: 25
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated invoice list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createInvoice
+      summary: Create draft invoice
+      description: Creates a draft invoice (standalone or linked to an order) with server-calculated pricing, tax, and totals.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key to prevent duplicate invoice creation on retry.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvoiceRequest"
+      responses:
+        "201":
+          description: Draft invoice created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/invoices/{invoiceId}:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/InvoiceId"
+    get:
+      operationId: getInvoice
+      summary: Get invoice details
+      description: Retrieves an invoice and its snapshot line items within the active business tenant.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Invoice details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    patch:
+      operationId: updateInvoice
+      summary: Update draft invoice
+      description: Updates editable fields and line items on a draft invoice. Issued and cancelled invoices cannot be edited.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateInvoiceRequest"
+      responses:
+        "200":
+          description: Draft invoice updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/invoices/{invoiceId}/issue:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/InvoiceId"
+    post:
+      operationId: issueInvoice
+      summary: Issue draft invoice
+      description: Assigns an immutable sequential invoice number, deducts stock for standalone invoices, and enqueues PDF generation via outbox.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Invoice issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/businesses/{businessId}/invoices/{invoiceId}/void:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/InvoiceId"
+    post:
+      operationId: voidInvoice
+      summary: Void or cancel invoice
+      description: Cancels a draft or unpaid issued invoice and records compensating stock movements for standalone issued invoices.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoidInvoiceRequest"
+      responses:
+        "200":
+          description: Invoice voided.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/businesses/{businessId}/invoices/{invoiceId}/pdf:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/InvoiceId"
+    get:
+      operationId: downloadInvoicePdf
+      summary: Download invoice PDF
+      description: Returns a PDF document rendered from the persisted invoice snapshot.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: PDF document stream.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/businesses/{businessId}/invoices/{invoiceId}/share:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/InvoiceId"
+    post:
+      operationId: shareInvoice
+      summary: Share or queue invoice delivery
+      description: Generates a share link or queues invoice delivery via email/WhatsApp and updates delivery status.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareInvoiceRequest"
+      responses:
+        "200":
+          description: Invoice share metadata and updated delivery status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceShareResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1269,6 +1577,14 @@ components:
       in: path
       required: true
       description: Unique ID of the order.
+      schema:
+        type: string
+        format: uuid
+    InvoiceId:
+      name: invoiceId
+      in: path
+      required: true
+      description: Unique ID of the invoice.
       schema:
         type: string
         format: uuid
@@ -2566,4 +2882,325 @@ components:
                   type:
                     - string
                     - "null"
+
+    InvoiceStatus:
+      type: string
+      enum: [draft, sent, partially_paid, paid, overdue, cancelled]
+
+    InvoiceDeliveryStatus:
+      type: string
+      enum: [not_sent, sent, delivered, viewed, failed]
+
+    InvoiceLineInput:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - quantity
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+        discountMinor:
+          type: integer
+          minimum: 0
+          default: 0
+
+    InvoiceItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - productId
+        - productName
+        - sku
+        - unit
+        - quantity
+        - unitPriceMinor
+        - discountMinor
+        - taxRateBasisPoints
+        - taxAmountMinor
+        - lineTotalMinor
+      properties:
+        id:
+          type: string
+          format: uuid
+        productId:
+          type: string
+          format: uuid
+        productName:
+          type: string
+        sku:
+          type: string
+        unit:
+          type: string
+        quantity:
+          type: integer
+        unitPriceMinor:
+          type: integer
+        discountMinor:
+          type: integer
+        taxRateBasisPoints:
+          type: integer
+        taxAmountMinor:
+          type: integer
+        lineTotalMinor:
+          type: integer
+
+    Invoice:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - customerId
+        - invoiceNumber
+        - status
+        - deliveryStatus
+        - invoiceDate
+        - dueDate
+        - subtotalMinor
+        - discountMinor
+        - taxRateBasisPoints
+        - taxAmountMinor
+        - totalMinor
+        - amountPaidMinor
+        - balanceDueMinor
+        - currency
+        - version
+        - items
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        orderId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        invoiceNumber:
+          type: string
+        billingAddress:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/InvoiceStatus"
+        deliveryStatus:
+          $ref: "#/components/schemas/InvoiceDeliveryStatus"
+        invoiceDate:
+          type: string
+          format: date-time
+        dueDate:
+          type: string
+          format: date-time
+        issuedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        voidedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        reference:
+          type:
+            - string
+            - "null"
+        notes:
+          type:
+            - string
+            - "null"
+        subtotalMinor:
+          type: integer
+        discountMinor:
+          type: integer
+        taxRateBasisPoints:
+          type: integer
+        taxAmountMinor:
+          type: integer
+        totalMinor:
+          type: integer
+        amountPaidMinor:
+          type: integer
+        balanceDueMinor:
+          type: integer
+        currency:
+          type: string
+        pdfFileId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        version:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InvoiceItem"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateInvoiceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - customerId
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        invoiceDate:
+          type: string
+        dueDate:
+          type: string
+        reference:
+          type: string
+          maxLength: 80
+        notes:
+          type: string
+          maxLength: 500
+        discountMinor:
+          type: integer
+          minimum: 0
+          default: 0
+        taxRateBasisPoints:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/InvoiceLineInput"
+
+    UpdateInvoiceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        invoiceDate:
+          type: string
+        dueDate:
+          type: string
+        reference:
+          type:
+            - string
+            - "null"
+          maxLength: 80
+        notes:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        discountMinor:
+          type: integer
+          minimum: 0
+        taxRateBasisPoints:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/InvoiceLineInput"
+
+    VoidInvoiceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+
+    ShareInvoiceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        channel:
+          type: string
+          enum: [link, email, whatsapp]
+          default: link
+
+    InvoiceShareData:
+      type: object
+      additionalProperties: false
+      required:
+        - invoiceId
+        - channel
+        - deliveryStatus
+        - shareUrl
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        channel:
+          type: string
+          enum: [link, email, whatsapp]
+        deliveryStatus:
+          $ref: "#/components/schemas/InvoiceDeliveryStatus"
+        shareUrl:
+          type: string
+
+    InvoiceDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/Invoice"
+
+    InvoiceListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                invoices:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Invoice"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    InvoiceShareResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/InvoiceShareData"
 

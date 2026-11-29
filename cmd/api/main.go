@@ -13,6 +13,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/customers"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
@@ -86,6 +87,10 @@ func run(bootstrapLogger *slog.Logger) error {
 	orderService := orders.NewService(orderRepo)
 	orderHandler := orders.NewHandler(orderService)
 
+	invoiceRepo := invoices.NewRepository(database.RawPool())
+	invoiceService := invoices.NewService(invoiceRepo)
+	invoiceHandler := invoices.NewHandler(invoiceService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
@@ -93,6 +98,7 @@ func run(bootstrapLogger *slog.Logger) error {
 		Products:  catalogHandler.ProductRoutes(),
 		Inventory: catalogHandler.InventoryRoutes(),
 		Orders:    orderHandler.Routes(),
+		Invoices:  invoiceHandler.Routes(),
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())

@@ -10,13 +10,14 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | --- | --- |
 | Product scope | Drafted from `AI-BOS.md` |
 | Architecture | Implemented |
-| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, and Orders/Idempotency/Outbox migrations) |
+| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, and Invoices/Files migrations) |
 | Backend foundation | Implemented |
-| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory & orders APIs implemented |
+| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders & invoices APIs implemented |
 | Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, RBAC, tenant isolation, rate limiting, audit logs) |
 | Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency) |
 | Orders | Implemented (Draft/pending/confirmed/processing/completed/cancelled, atomic stock reservation/deduction/release, `Idempotency-Key`, `If-Match`, audit & outbox events) |
-| Invoices & Payments | Next in Phase 3 |
+| Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF file metadata, share tracking) |
+| Payments & Reminders | Next in Phase 3C |
 | AI assistant | Proposed |
 | Operations | Containerized & healthy |
 
@@ -66,7 +67,7 @@ set +a
 go run ./cmd/api
 ```
 
-Run `go run ./cmd/worker` in a second terminal with the same exported environment. The worker currently verifies its dependencies and waits for shutdown; no business jobs are implemented yet.
+Run `go run ./cmd/worker` in a second terminal with the same exported environment. The worker polls `outbox_events` with retries and dead-lettering (including recording generated PDF metadata in `files` on `invoice.issued`) alongside dependency health checks.
 
 ## Environment variables
 

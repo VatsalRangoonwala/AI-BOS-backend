@@ -6,9 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/logging"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
@@ -70,12 +73,35 @@ func run(bootstrapLogger *slog.Logger) error {
 		return errors.New("redis startup health check failed")
 	}
 
+	invoiceRepo := invoices.NewRepository(database.RawPool())
+	outboxWorker := outbox.NewWorker(outbox.NewPostgresStore(database.RawPool()), logger)
+	outboxWorker.Register("invoice.issued", func(ctx context.Context, ev outbox.Event) error {
+		fileID, err := invoiceRepo.EnsureInvoicePDFFile(ctx, ev.BusinessID, ev.AggregateID)
+		if err != nil {
+			if errors.Is(err, invoices.ErrInvoiceNotFound) {
+				logger.Warn("invoice missing for issued outbox event", "invoiceId", ev.AggregateID, "businessId", ev.BusinessID)
+				return nil
+			}
+			return err
+		}
+		logger.Info("recorded invoice pdf metadata", "invoiceId", ev.AggregateID, "businessId", ev.BusinessID, "fileId", fileID)
+		return nil
+	})
+
 	logger.Info("worker started")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		outboxWorker.Run(ctx, 2*time.Second)
+	}()
+
 	healthTicker := time.NewTicker(cfg.Worker.HealthInterval)
 	defer healthTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			wg.Wait()
 			bootstrapLogger.Debug("worker shutdown complete")
 			return nil
 		case <-healthTicker.C:

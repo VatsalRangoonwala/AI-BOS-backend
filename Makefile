@@ -48,11 +48,11 @@ docker-down:
 	docker compose down
 
 migrate-up:
-	$(GO) run -tags='$(GOOSE_BUILD_TAGS)' github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir migrations postgres "$(DATABASE_URL)" up
+	$(GO) run -tags="$(GOOSE_BUILD_TAGS)" github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir migrations postgres "$(DATABASE_URL)" up
 
 # for ubuntu system
 local-migrate-up:
-	$(GO) run -tags='$(GOOSE_BUILD_TAGS)' github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir migrations postgres "$(LOCAL_DATABASE_URL)" up
+	$(GO) run -tags="$(GOOSE_BUILD_TAGS)" github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir migrations postgres "$(LOCAL_DATABASE_URL)" up
 
 openapi-lint:
 	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint api/openapi.yaml

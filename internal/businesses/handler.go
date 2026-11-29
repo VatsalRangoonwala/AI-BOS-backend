@@ -15,6 +15,7 @@ type SubRouters struct {
 	Products  chi.Router
 	Inventory chi.Router
 	Orders    chi.Router
+	Invoices  chi.Router
 }
 
 type Handler struct {
@@ -64,6 +65,9 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		}
 		if h.subRouters.Orders != nil {
 			b.Mount("/orders", h.subRouters.Orders)
+		}
+		if h.subRouters.Invoices != nil {
+			b.Mount("/invoices", h.subRouters.Invoices)
 		}
 	})
 
