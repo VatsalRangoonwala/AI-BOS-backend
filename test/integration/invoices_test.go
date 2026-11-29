@@ -225,15 +225,21 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 			t.Fatalf("expected onHand=7 available=7 after issue, got onHand=%d reserved=%d", pEnv.Data.OnHand, pEnv.Data.Reserved)
 		}
 
-		// Run outbox worker batch once to generate PDF file metadata for invoice.issued
+		// Run outbox worker until pending events (including invoice.issued) are drained
 		invRepo := invoices.NewRepository(db.RawPool())
 		w := outbox.NewWorker(outbox.NewPostgresStore(db.RawPool()), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		w.Register("invoice.issued", func(ctx context.Context, ev outbox.Event) error {
 			_, err := invRepo.EnsureInvoicePDFFile(ctx, ev.BusinessID, ev.AggregateID)
 			return err
 		})
-		if _, err := w.ProcessOnce(context.Background()); err != nil {
-			t.Fatalf("worker ProcessOnce: %v", err)
+		for i := 0; i < 10; i++ {
+			processed, err := w.ProcessOnce(context.Background())
+			if err != nil {
+				t.Fatalf("worker ProcessOnce: %v", err)
+			}
+			if processed == 0 {
+				break
+			}
 		}
 
 		afterWorker := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBizID+"/invoices/"+standaloneID, aliceToken, nil)
@@ -283,7 +289,7 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 		voidRec := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices/"+standaloneID+"/void", aliceToken, map[string]string{
 			"reason": "Customer returned goods",
 		}, map[string]string{
-			"If-Match": `"3"`,
+			"If-Match": `"4"`,
 		})
 		if voidRec.Code != http.StatusOK {
 			t.Fatalf("void invoice = %d: %s", voidRec.Code, voidRec.Body.String())
@@ -314,15 +320,22 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 	t.Run("Order-Linked Invoice Avoids Double Stock Deduction and Unlinks on Void", func(t *testing.T) {
 		ordRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/orders", aliceToken, map[string]any{
 			"customerId": customerID,
-			"status":     "confirmed",
+			"status":     "draft",
 			"items":      []map[string]any{{"productId": productID, "quantity": 2}},
 		})
 		if ordRec.Code != http.StatusCreated {
-			t.Fatalf("create confirmed order = %d: %s", ordRec.Code, ordRec.Body.String())
+			t.Fatalf("create draft order = %d: %s", ordRec.Code, ordRec.Body.String())
 		}
 		var ordEnv orderEnvelope
 		_ = json.Unmarshal(ordRec.Body.Bytes(), &ordEnv)
 		orderID := ordEnv.Data.ID
+
+		confirmOrd := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/orders/"+orderID+"/confirm", aliceToken, nil, map[string]string{
+			"If-Match": `"1"`,
+		})
+		if confirmOrd.Code != http.StatusOK {
+			t.Fatalf("confirm order = %d: %s", confirmOrd.Code, confirmOrd.Body.String())
+		}
 
 		invRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices", aliceToken, map[string]any{
 			"customerId":         customerID,
@@ -373,7 +386,7 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 		}
 		// Release the order cleanly so remaining available stock stays predictable
 		cancelOrd := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/orders/"+orderID+"/cancel", aliceToken, nil, map[string]string{
-			"If-Match": `"1"`,
+			"If-Match": `"2"`,
 		})
 		if cancelOrd.Code != http.StatusOK {
 			t.Fatalf("cancel order = %d: %s", cancelOrd.Code, cancelOrd.Body.String())

@@ -422,6 +422,9 @@ func (r *Repository) UpdateInvoice(
 	}
 
 	if input.CustomerID != nil && *input.CustomerID != inv.CustomerID {
+		if inv.OrderID != nil {
+			return nil, ErrOrderCustomerMismatch
+		}
 		cust, err := ensureActiveCustomerTx(ctx, tx, businessID, *input.CustomerID)
 		if err != nil {
 			return nil, err
