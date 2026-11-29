@@ -921,6 +921,323 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/businesses/{businessId}/orders:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listOrders
+      summary: List orders
+      description: Returns a paginated list of orders for the active business with optional search and status filters.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Search query matching order number or customer name.
+          schema:
+            type: string
+        - name: status
+          in: query
+          description: Filter by order lifecycle status.
+          schema:
+            $ref: "#/components/schemas/OrderStatus"
+        - name: customerId
+          in: query
+          description: Filter orders belonging to a specific customer.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          description: Inclusive lower bound for orderDate (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Inclusive upper bound for orderDate (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: Maximum number of orders to return (1-100).
+          schema:
+            type: integer
+            default: 25
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated order list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createOrder
+      summary: Create order
+      description: Creates a draft or pending order with server-calculated pricing and totals. Does not reserve or deduct stock until confirmed.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key to prevent duplicate order creation on retry.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+      responses:
+        "201":
+          description: Order created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/orders/{orderId}:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/OrderId"
+    get:
+      operationId: getOrder
+      summary: Get order details
+      description: Retrieves an order and its line items within the active business tenant.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Order details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    patch:
+      operationId: updateOrder
+      summary: Update draft or pending order
+      description: Updates editable fields and line items on a draft or pending order and recalculates totals server-side.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrderRequest"
+      responses:
+        "200":
+          description: Order updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/orders/{orderId}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      operationId: confirmOrder
+      summary: Confirm order and reserve stock
+      description: Transitions a draft or pending order to confirmed and atomically reserves required product stock.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order confirmed and stock reserved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/businesses/{businessId}/orders/{orderId}/process:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      operationId: processOrder
+      summary: Mark order as processing
+      description: Transitions a confirmed order to processing while keeping stock reserved.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order moved to processing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/businesses/{businessId}/orders/{orderId}/complete:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      operationId: completeOrder
+      summary: Complete order fulfillment and deduct stock
+      description: Transitions a confirmed or processing order to completed, deducts on-hand and reserved inventory, and appends sale stock movements.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order completed and stock deducted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/businesses/{businessId}/orders/{orderId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      operationId: cancelOrder
+      summary: Cancel order and release reserved stock
+      description: Cancels a draft, pending, confirmed, or processing order and atomically releases any reserved inventory. Completed orders cannot be cancelled.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected resource version for optimistic concurrency control.
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelOrderRequest"
+      responses:
+        "200":
+          description: Order cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -944,6 +1261,14 @@ components:
       in: path
       required: true
       description: Unique ID of the business tenant.
+      schema:
+        type: string
+        format: uuid
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      description: Unique ID of the order.
       schema:
         type: string
         format: uuid
@@ -1985,6 +2310,258 @@ components:
                   type: array
                   items:
                     $ref: "#/components/schemas/StockMovement"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    OrderStatus:
+      type: string
+      enum: [draft, pending, confirmed, processing, completed, cancelled]
+
+    PaymentStatus:
+      type: string
+      enum: [unpaid, partially_paid, paid, overdue, refunded, failed]
+
+    OrderLineInput:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - quantity
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+        discountMinor:
+          type: integer
+          minimum: 0
+          default: 0
+
+    OrderItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - productId
+        - productName
+        - sku
+        - unit
+        - quantity
+        - unitPriceMinor
+        - discountMinor
+        - lineTotalMinor
+      properties:
+        id:
+          type: string
+          format: uuid
+        productId:
+          type: string
+          format: uuid
+        productName:
+          type: string
+        sku:
+          type: string
+        unit:
+          type: string
+        quantity:
+          type: integer
+        unitPriceMinor:
+          type: integer
+        discountMinor:
+          type: integer
+        lineTotalMinor:
+          type: integer
+
+    Order:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - customerId
+        - orderNumber
+        - status
+        - paymentStatus
+        - subtotalMinor
+        - discountMinor
+        - totalMinor
+        - currency
+        - source
+        - orderDate
+        - version
+        - items
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        orderNumber:
+          type: string
+        invoiceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        paymentStatus:
+          $ref: "#/components/schemas/PaymentStatus"
+        subtotalMinor:
+          type: integer
+        discountMinor:
+          type: integer
+        totalMinor:
+          type: integer
+        currency:
+          type: string
+        notes:
+          type:
+            - string
+            - "null"
+        source:
+          type: string
+          enum: [web, api, ai_assistant, pos]
+        orderDate:
+          type: string
+          format: date-time
+        confirmedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        completedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cancelledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        version:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - customerId
+        - items
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+          minLength: 1
+          maxLength: 32
+        orderDate:
+          type: string
+          description: ISO-8601 timestamp or YYYY-MM-DD date. Defaults to current UTC time.
+        status:
+          type: string
+          enum: [draft, pending]
+          default: draft
+        discountMinor:
+          type: integer
+          minimum: 0
+          default: 0
+        notes:
+          type: string
+          maxLength: 500
+        source:
+          type: string
+          enum: [web, api, ai_assistant, pos]
+          default: web
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/OrderLineInput"
+
+    UpdateOrderRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        orderDate:
+          type: string
+          description: ISO-8601 timestamp or YYYY-MM-DD date.
+        status:
+          type: string
+          enum: [draft, pending]
+        discountMinor:
+          type: integer
+          minimum: 0
+        notes:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/OrderLineInput"
+
+    CancelOrderRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+
+    OrderDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/Order"
+
+    OrderListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                orders:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Order"
                 nextCursor:
                   type:
                     - string

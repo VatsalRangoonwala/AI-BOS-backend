@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/customers"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
@@ -70,12 +72,17 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	catalogService := catalog.NewService(catalogRepo, auditRepo)
 	catalogHandler := catalog.NewHandler(catalogService)
 
+	orderRepo := orders.NewRepository(database.RawPool())
+	orderService := orders.NewService(orderRepo)
+	orderHandler := orders.NewHandler(orderService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
 		Customers: customerHandler.Routes(),
 		Products:  catalogHandler.ProductRoutes(),
 		Inventory: catalogHandler.InventoryRoutes(),
+		Orders:    orderHandler.Routes(),
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())
@@ -127,8 +134,8 @@ func doRequest(t *testing.T, handler http.Handler, method, path string, token st
 	}
 
 	req := httptest.NewRequest(method, path, reqBody)
-	testIPCounter++
-	req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", testIPCounter%250+1)
+	n := atomic.AddUint64(&testIPCounter, 1)
+	req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", n%250+1)
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

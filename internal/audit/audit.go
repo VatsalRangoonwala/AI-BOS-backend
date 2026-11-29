@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -21,6 +23,10 @@ type Entry struct {
 	UserAgent     string
 }
 
+type Querier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 type Logger interface {
 	Log(ctx context.Context, entry Entry) error
 }
@@ -34,6 +40,16 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 }
 
 func (r *Repository) Log(ctx context.Context, entry Entry) error {
+	return LogWith(ctx, r.pool, entry)
+}
+
+// LogTx writes an audit log entry inside an existing PostgreSQL transaction.
+func LogTx(ctx context.Context, tx pgx.Tx, entry Entry) error {
+	return LogWith(ctx, tx, entry)
+}
+
+// LogWith writes an audit log entry using the supplied pool or transaction.
+func LogWith(ctx context.Context, q Querier, entry Entry) error {
 	metaJSON, err := json.Marshal(entry.Metadata)
 	if err != nil {
 		metaJSON = []byte("{}")
@@ -46,7 +62,7 @@ func (r *Repository) Log(ctx context.Context, entry Entry) error {
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`
 	now := time.Now().UTC()
-	_, err = r.pool.Exec(ctx, query,
+	_, err = q.Exec(ctx, query,
 		entry.BusinessID,
 		entry.UserID,
 		entry.Action,

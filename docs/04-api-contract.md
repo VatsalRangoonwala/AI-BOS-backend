@@ -101,6 +101,8 @@ POST   /businesses/{businessId}/orders
 GET    /businesses/{businessId}/orders/{orderId}
 PATCH  /businesses/{businessId}/orders/{orderId}
 POST   /businesses/{businessId}/orders/{orderId}/confirm
+POST   /businesses/{businessId}/orders/{orderId}/process
+POST   /businesses/{businessId}/orders/{orderId}/complete
 POST   /businesses/{businessId}/orders/{orderId}/cancel
 GET    /businesses/{businessId}/invoices
 POST   /businesses/{businessId}/invoices

@@ -10,12 +10,13 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | --- | --- |
 | Product scope | Drafted from `AI-BOS.md` |
 | Architecture | Implemented |
-| Database model | Implemented (Foundation, Identity/Tenancy, and Customers/Catalog/Inventory migrations) |
+| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, and Orders/Idempotency/Outbox migrations) |
 | Backend foundation | Implemented |
-| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog & inventory APIs implemented |
+| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory & orders APIs implemented |
 | Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, RBAC, tenant isolation, rate limiting, audit logs) |
 | Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency) |
-| Orders & Invoices | Next in Phase 3 |
+| Orders | Implemented (Draft/pending/confirmed/processing/completed/cancelled, atomic stock reservation/deduction/release, `Idempotency-Key`, `If-Match`, audit & outbox events) |
+| Invoices & Payments | Next in Phase 3 |
 | AI assistant | Proposed |
 | Operations | Containerized & healthy |
 
