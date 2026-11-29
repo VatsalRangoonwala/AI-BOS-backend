@@ -28,22 +28,11 @@ type productEnvelope struct {
 	Data catalog.Product `json:"data"`
 }
 
-type productListEnvelope struct {
-	Data struct {
-		Products   []catalog.Product `json:"products"`
-		NextCursor *string           `json:"nextCursor"`
-	} `json:"data"`
-}
-
 type inventoryListEnvelope struct {
 	Data struct {
 		Inventory  []catalog.ProductInventoryItem `json:"inventory"`
 		NextCursor *string                        `json:"nextCursor"`
 	} `json:"data"`
-}
-
-type stockMovementEnvelope struct {
-	Data catalog.StockMovement `json:"data"`
 }
 
 type stockMovementsListEnvelope struct {
@@ -56,7 +45,11 @@ type stockMovementsListEnvelope struct {
 func TestCustomersAndCatalogLifecycle(t *testing.T) {
 	handler, db, redisClient, _ := setupTestApp(t)
 	defer db.Close()
-	defer redisClient.Close()
+	defer func() {
+		if closeErr := redisClient.Close(); closeErr != nil {
+			t.Errorf("close Redis client: %v", closeErr)
+		}
+	}()
 
 	uniqueSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	aliceEmail := fmt.Sprintf("alice_cc_%s@example.com", uniqueSuffix)
@@ -171,7 +164,7 @@ func TestCustomersAndCatalogLifecycle(t *testing.T) {
 			"salePriceMinor":     450000, // 4500.00 INR
 			"costPriceMinor":     280000, // 2800.00 INR
 			"currency":           "INR",
-			"taxRateBasisPoints": 1800,   // 18.00%
+			"taxRateBasisPoints": 1800, // 18.00%
 			"reorderLevel":       5,
 			"initialStock":       20,
 		})

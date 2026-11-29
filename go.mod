@@ -1,6 +1,6 @@
 module github.com/VatsalRangoonwala/AI-BOS-backend
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/go-chi/chi/v5 v5.3.2

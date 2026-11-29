@@ -1545,22 +1545,27 @@ components:
           minLength: 1
           maxLength: 150
         phone:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         email:
-          type: string
+          type:
+            - string
+            - "null"
           format: email
-          nullable: true
         address:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         notes:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         archivedAt:
-          type: string
+          type:
+            - string
+            - "null"
           format: date-time
-          nullable: true
         createdAt:
           type: string
           format: date-time
@@ -1627,8 +1632,9 @@ components:
                   items:
                     $ref: "#/components/schemas/Customer"
                 nextCursor:
-                  type: string
-                  nullable: true
+                  type:
+                    - string
+                    - "null"
 
     CustomerLedgerSummary:
       type: object
@@ -1694,14 +1700,16 @@ components:
           minLength: 1
           maxLength: 64
         barcode:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         category:
           type: string
           default: General
         description:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         unit:
           type: string
         salePriceMinor:
@@ -1719,9 +1727,10 @@ components:
         reserved:
           type: integer
         archivedAt:
-          type: string
+          type:
+            - string
+            - "null"
           format: date-time
-          nullable: true
         createdAt:
           type: string
           format: date-time
@@ -1827,8 +1836,9 @@ components:
                   items:
                     $ref: "#/components/schemas/Product"
                 nextCursor:
-                  type: string
-                  nullable: true
+                  type:
+                    - string
+                    - "null"
 
     ProductInventoryItem:
       type: object
@@ -1877,8 +1887,9 @@ components:
                   items:
                     $ref: "#/components/schemas/ProductInventoryItem"
                 nextCursor:
-                  type: string
-                  nullable: true
+                  type:
+                    - string
+                    - "null"
 
     StockAdjustmentRequest:
       type: object
@@ -1930,19 +1941,23 @@ components:
         sourceType:
           type: string
         sourceId:
-          type: string
+          type:
+            - string
+            - "null"
           format: uuid
-          nullable: true
         notes:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         createdBy:
-          type: string
+          type:
+            - string
+            - "null"
           format: uuid
-          nullable: true
         idempotencyKey:
-          type: string
-          nullable: true
+          type:
+            - string
+            - "null"
         occurredAt:
           type: string
           format: date-time
@@ -1971,6 +1986,7 @@ components:
                   items:
                     $ref: "#/components/schemas/StockMovement"
                 nextCursor:
-                  type: string
-                  nullable: true
+                  type:
+                    - string
+                    - "null"
 

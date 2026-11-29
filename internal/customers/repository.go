@@ -191,17 +191,17 @@ func (r *Repository) List(ctx context.Context, businessID string, q ListCustomer
 		searchTerm := "%" + strings.TrimSpace(q.Query) + "%"
 		args = append(args, searchTerm)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (name ILIKE $%d OR phone ILIKE $%d OR email ILIKE $%d)", paramIndex, paramIndex, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (name ILIKE $%d OR phone ILIKE $%d OR email ILIKE $%d)", paramIndex, paramIndex, paramIndex)
 	}
 
 	if !cursorCreatedAt.IsZero() && cursorID != "" {
 		args = append(args, cursorCreatedAt, cursorID)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (created_at, id) < ($%d, $%d)", paramIndex-1, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (created_at, id) < ($%d, $%d)", paramIndex-1, paramIndex)
 	}
 
 	args = append(args, limit+1)
-	queryBuilder.WriteString(fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", len(args)))
+	fmt.Fprintf(&queryBuilder, " ORDER BY created_at DESC, id DESC LIMIT $%d", len(args))
 
 	rows, err := r.pool.Query(ctx, queryBuilder.String(), args...)
 	if err != nil {

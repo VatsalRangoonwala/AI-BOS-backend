@@ -303,17 +303,17 @@ func (r *Repository) ListProducts(ctx context.Context, businessID string, q List
 		searchTerm := "%" + strings.TrimSpace(q.Query) + "%"
 		args = append(args, searchTerm)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (p.name ILIKE $%d OR p.sku ILIKE $%d OR p.category ILIKE $%d)", paramIndex, paramIndex, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (p.name ILIKE $%d OR p.sku ILIKE $%d OR p.category ILIKE $%d)", paramIndex, paramIndex, paramIndex)
 	}
 
 	if !cursorCreatedAt.IsZero() && cursorID != "" {
 		args = append(args, cursorCreatedAt, cursorID)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (p.created_at, p.id) < ($%d, $%d)", paramIndex-1, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (p.created_at, p.id) < ($%d, $%d)", paramIndex-1, paramIndex)
 	}
 
 	args = append(args, limit+1)
-	queryBuilder.WriteString(fmt.Sprintf(" ORDER BY p.created_at DESC, p.id DESC LIMIT $%d", len(args)))
+	fmt.Fprintf(&queryBuilder, " ORDER BY p.created_at DESC, p.id DESC LIMIT $%d", len(args))
 
 	rows, err := r.pool.Query(ctx, queryBuilder.String(), args...)
 	if err != nil {
@@ -401,7 +401,7 @@ func (r *Repository) ListInventory(ctx context.Context, businessID string, q Lis
 		searchTerm := "%" + strings.TrimSpace(q.Query) + "%"
 		args = append(args, searchTerm)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (p.name ILIKE $%d OR p.sku ILIKE $%d)", paramIndex, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (p.name ILIKE $%d OR p.sku ILIKE $%d)", paramIndex, paramIndex)
 	}
 
 	if q.LowStockOnly {
@@ -411,11 +411,11 @@ func (r *Repository) ListInventory(ctx context.Context, businessID string, q Lis
 	if !cursorCreatedAt.IsZero() && cursorID != "" {
 		args = append(args, cursorCreatedAt, cursorID)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (p.created_at, p.id) < ($%d, $%d)", paramIndex-1, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (p.created_at, p.id) < ($%d, $%d)", paramIndex-1, paramIndex)
 	}
 
 	args = append(args, limit+1)
-	queryBuilder.WriteString(fmt.Sprintf(" ORDER BY p.created_at DESC, p.id DESC LIMIT $%d", len(args)))
+	fmt.Fprintf(&queryBuilder, " ORDER BY p.created_at DESC, p.id DESC LIMIT $%d", len(args))
 
 	rows, err := r.pool.Query(ctx, queryBuilder.String(), args...)
 	if err != nil {
@@ -641,11 +641,11 @@ func (r *Repository) ListMovements(ctx context.Context, businessID, productID st
 	if !cursorCreatedAt.IsZero() && cursorID != "" {
 		args = append(args, cursorCreatedAt, cursorID)
 		paramIndex := len(args)
-		queryBuilder.WriteString(fmt.Sprintf(" AND (created_at, id) < ($%d, $%d)", paramIndex-1, paramIndex))
+		fmt.Fprintf(&queryBuilder, " AND (created_at, id) < ($%d, $%d)", paramIndex-1, paramIndex)
 	}
 
 	args = append(args, limit+1)
-	queryBuilder.WriteString(fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", len(args)))
+	fmt.Fprintf(&queryBuilder, " ORDER BY created_at DESC, id DESC LIMIT $%d", len(args))
 
 	rows, err := r.pool.Query(ctx, queryBuilder.String(), args...)
 	if err != nil {

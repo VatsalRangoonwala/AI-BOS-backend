@@ -39,7 +39,7 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 
 Prerequisites:
 
-- Go 1.27.0 or a newer compatible Go 1.27 patch release.
+- Go 1.27.4 or a newer compatible Go 1.27 patch release.
 - Docker with the Compose plugin.
 - Node.js 24 for local OpenAPI linting.
 

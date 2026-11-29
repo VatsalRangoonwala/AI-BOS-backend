@@ -157,7 +157,11 @@ type meResponseEnvelope struct {
 func TestIdentityAndTenancyLifecycle(t *testing.T) {
 	handler, db, redisClient, _ := setupTestApp(t)
 	defer db.Close()
-	defer redisClient.Close()
+	defer func() {
+		if closeErr := redisClient.Close(); closeErr != nil {
+			t.Errorf("close Redis client: %v", closeErr)
+		}
+	}()
 
 	uniqueSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	aliceEmail := fmt.Sprintf("alice_%s@example.com", uniqueSuffix)

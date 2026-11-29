@@ -2,7 +2,7 @@ GO ?= go
 BIN_DIR ?= bin
 GOOSE_VERSION := v3.27.3
 GOOSE_BUILD_TAGS := no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb
-GOLANGCI_LINT_VERSION := v2.13.2
+GOLANGCI_LINT_VERSION := v2.15.0
 GOVULNCHECK_VERSION := v1.7.0
 REDOCLY_VERSION := 2.49.0
 DATABASE_URL ?= postgres://aibos:aibos_local@localhost:5432/aibos?sslmode=disable
