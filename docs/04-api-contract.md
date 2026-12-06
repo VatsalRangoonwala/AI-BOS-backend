@@ -116,6 +116,9 @@ GET    /businesses/{businessId}/payments
 POST   /businesses/{businessId}/payments
 GET    /businesses/{businessId}/payments/{paymentId}
 POST   /businesses/{businessId}/payments/{paymentId}/allocations
+GET    /businesses/{businessId}/payment-reminders
+POST   /businesses/{businessId}/payment-reminders
+POST   /businesses/{businessId}/payment-reminders/{reminderId}/cancel
 ```
 
 ### Dashboard and assistant

@@ -15,6 +15,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/payments"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/logging"
@@ -91,14 +92,20 @@ func run(bootstrapLogger *slog.Logger) error {
 	invoiceService := invoices.NewService(invoiceRepo)
 	invoiceHandler := invoices.NewHandler(invoiceService)
 
+	paymentRepo := payments.NewRepository(database.RawPool())
+	paymentService := payments.NewService(paymentRepo)
+	paymentHandler := payments.NewHandler(paymentService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
-		Customers: customerHandler.Routes(),
-		Products:  catalogHandler.ProductRoutes(),
-		Inventory: catalogHandler.InventoryRoutes(),
-		Orders:    orderHandler.Routes(),
-		Invoices:  invoiceHandler.Routes(),
+		Customers:        customerHandler.Routes(),
+		Products:         catalogHandler.ProductRoutes(),
+		Inventory:        catalogHandler.InventoryRoutes(),
+		Orders:           orderHandler.Routes(),
+		Invoices:         invoiceHandler.Routes(),
+		Payments:         paymentHandler.Routes(),
+		PaymentReminders: paymentHandler.ReminderRoutes(),
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())

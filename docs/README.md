@@ -10,14 +10,15 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | --- | --- |
 | Product scope | Drafted from `AI-BOS.md` |
 | Architecture | Implemented |
-| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, and Invoices/Files migrations) |
+| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, Invoices/Files, and Payments/Allocations/Reminders migrations) |
 | Backend foundation | Implemented |
-| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders & invoices APIs implemented |
+| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders, invoices, payments & reminders APIs implemented |
 | Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, RBAC, tenant isolation, rate limiting, audit logs) |
-| Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency) |
+| Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency, live customer ledger) |
 | Orders | Implemented (Draft/pending/confirmed/processing/completed/cancelled, atomic stock reservation/deduction/release, `Idempotency-Key`, `If-Match`, audit & outbox events) |
 | Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF file metadata, share tracking) |
-| Payments & Reminders | Next in Phase 3C |
+| Payments & Reminders | Implemented (Manual payments, multi-invoice allocations, `Idempotency-Key`, `If-Match`, server-updated invoice/order payment status, live customer ledger, overdue sync, scheduled/immediate payment reminders) |
+| Analytics & Notifications | Next in Phase 4A |
 | AI assistant | Proposed |
 | Operations | Containerized & healthy |
 

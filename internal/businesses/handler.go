@@ -11,11 +11,13 @@ import (
 )
 
 type SubRouters struct {
-	Customers chi.Router
-	Products  chi.Router
-	Inventory chi.Router
-	Orders    chi.Router
-	Invoices  chi.Router
+	Customers        chi.Router
+	Products         chi.Router
+	Inventory        chi.Router
+	Orders           chi.Router
+	Invoices         chi.Router
+	Payments         chi.Router
+	PaymentReminders chi.Router
 }
 
 type Handler struct {
@@ -68,6 +70,12 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		}
 		if h.subRouters.Invoices != nil {
 			b.Mount("/invoices", h.subRouters.Invoices)
+		}
+		if h.subRouters.Payments != nil {
+			b.Mount("/payments", h.subRouters.Payments)
+		}
+		if h.subRouters.PaymentReminders != nil {
+			b.Mount("/payment-reminders", h.subRouters.PaymentReminders)
 		}
 	})
 

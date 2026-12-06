@@ -115,10 +115,11 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 
 	t.Run("Create Standalone Draft Invoice without deducting stock", func(t *testing.T) {
 		idemKey := "create-inv-" + suffix
+		nowUTC := time.Now().UTC()
 		payload := map[string]any{
 			"customerId":         customerID,
-			"invoiceDate":        "2026-11-29",
-			"dueDate":            "2026-12-06",
+			"invoiceDate":        nowUTC.Format("2006-01-02"),
+			"dueDate":            nowUTC.AddDate(0, 0, 7).Format("2006-01-02"),
 			"reference":          "PO-77",
 			"notes":              "Deliver before 5pm",
 			"discountMinor":      10000,

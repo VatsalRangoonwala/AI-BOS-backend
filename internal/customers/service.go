@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
+	"github.com/google/uuid"
 )
 
 type RequestMeta struct {
@@ -13,12 +14,21 @@ type RequestMeta struct {
 	RequestID string
 }
 
+type Store interface {
+	Create(ctx context.Context, customer *Customer) error
+	GetByID(ctx context.Context, businessID, customerID string) (*Customer, error)
+	Update(ctx context.Context, businessID, customerID string, input UpdateCustomerInput) (*Customer, error)
+	Archive(ctx context.Context, businessID, customerID string) error
+	List(ctx context.Context, businessID string, q ListCustomersQuery) ([]Customer, string, error)
+	GetLedger(ctx context.Context, businessID, customerID string, limit int) (*CustomerLedgerSummary, error)
+}
+
 type Service struct {
-	repo        *Repository
+	repo        Store
 	auditLogger audit.Logger
 }
 
-func NewService(repo *Repository, auditLogger audit.Logger) *Service {
+func NewService(repo Store, auditLogger audit.Logger) *Service {
 	return &Service{
 		repo:        repo,
 		auditLogger: auditLogger,
@@ -122,19 +132,9 @@ func (s *Service) ListCustomers(ctx context.Context, businessID string, query Li
 	return s.repo.List(ctx, businessID, query)
 }
 
-func (s *Service) GetCustomerLedger(ctx context.Context, businessID, customerID string) (*CustomerLedgerSummary, error) {
-	// Verify customer exists in business
-	customer, err := s.repo.GetByID(ctx, businessID, customerID)
-	if err != nil {
-		return nil, err
+func (s *Service) GetCustomerLedger(ctx context.Context, businessID, customerID string, limit int) (*CustomerLedgerSummary, error) {
+	if uuid.Validate(customerID) != nil {
+		return nil, ErrCustomerNotFound
 	}
-
-	// For Phase 2 baseline (invoices/payments are Phase 3), return initial ledger summary:
-	return &CustomerLedgerSummary{
-		CustomerID:       customer.ID,
-		TotalBilledMinor: 0,
-		TotalPaidMinor:   0,
-		OutstandingMinor: 0,
-		Currency:         "INR",
-	}, nil
+	return s.repo.GetLedger(ctx, businessID, customerID, limit)
 }

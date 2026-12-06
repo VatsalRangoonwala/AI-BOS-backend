@@ -12,6 +12,7 @@ import (
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/payments"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/logging"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
@@ -74,6 +75,7 @@ func run(bootstrapLogger *slog.Logger) error {
 	}
 
 	invoiceRepo := invoices.NewRepository(database.RawPool())
+	paymentRepo := payments.NewRepository(database.RawPool())
 	outboxWorker := outbox.NewWorker(outbox.NewPostgresStore(database.RawPool()), logger)
 	outboxWorker.Register("invoice.issued", func(ctx context.Context, ev outbox.Event) error {
 		fileID, err := invoiceRepo.EnsureInvoicePDFFile(ctx, ev.BusinessID, ev.AggregateID)
@@ -85,6 +87,25 @@ func run(bootstrapLogger *slog.Logger) error {
 			return err
 		}
 		logger.Info("recorded invoice pdf metadata", "invoiceId", ev.AggregateID, "businessId", ev.BusinessID, "fileId", fileID)
+		return nil
+	})
+	outboxWorker.Register("payment_reminder.scheduled", func(ctx context.Context, ev outbox.Event) error {
+		if err := paymentRepo.ProcessScheduledReminder(ctx, ev.BusinessID, ev.AggregateID); err != nil {
+			return err
+		}
+		logger.Info("processed scheduled payment reminder", "reminderId", ev.AggregateID, "businessId", ev.BusinessID)
+		return nil
+	})
+	outboxWorker.Register("payment_reminder.requested", func(_ context.Context, ev outbox.Event) error {
+		logger.Info("queued payment reminder delivery", "reminderId", ev.AggregateID, "businessId", ev.BusinessID)
+		return nil
+	})
+	outboxWorker.Register("payment.recorded", func(_ context.Context, ev outbox.Event) error {
+		logger.Info("recorded payment outbox event", "paymentId", ev.AggregateID, "businessId", ev.BusinessID)
+		return nil
+	})
+	outboxWorker.Register("payment.allocated", func(_ context.Context, ev outbox.Event) error {
+		logger.Info("allocated payment outbox event", "paymentId", ev.AggregateID, "businessId", ev.BusinessID)
 		return nil
 	})
 
@@ -107,6 +128,10 @@ func run(bootstrapLogger *slog.Logger) error {
 		case <-healthTicker.C:
 			if err := database.Check(ctx); err != nil {
 				logger.Warn("dependency health check failed", "dependency", "postgres")
+			} else if count, syncErr := paymentRepo.SyncOverdueInvoices(ctx); syncErr != nil {
+				logger.Warn("overdue invoice sync failed", "error", syncErr)
+			} else if count > 0 {
+				logger.Info("marked overdue invoices", "count", count)
 			}
 			if err := cache.Check(ctx); err != nil {
 				logger.Warn("dependency health check failed", "dependency", "redis")

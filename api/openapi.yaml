@@ -645,10 +645,17 @@ paths:
           format: uuid
     get:
       operationId: getCustomerLedger
-      summary: Get customer ledger summary
-      description: Retrieves customer outstanding receivables, billing totals, and payment summaries.
+      summary: Get customer ledger summary and entries
+      description: Retrieves customer outstanding receivables, billing totals, payment summaries, and chronological ledger entries.
       security:
         - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of chronological ledger entries to return (1-500).
+          schema:
+            type: integer
+            default: 100
       responses:
         "200":
           description: Customer ledger summary.
@@ -1546,6 +1553,321 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/businesses/{businessId}/payments:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listPayments
+      summary: List recorded payments
+      description: Returns a paginated list of payments for the active business with optional search, customer, invoice, method, status, and date filters.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Search query matching payment number, external reference, customer name, or allocated invoice number.
+          schema:
+            type: string
+        - name: customerId
+          in: query
+          description: Filter payments belonging to a specific customer.
+          schema:
+            type: string
+            format: uuid
+        - name: invoiceId
+          in: query
+          description: Filter payments allocated to a specific invoice.
+          schema:
+            type: string
+            format: uuid
+        - name: method
+          in: query
+          description: Filter by payment method.
+          schema:
+            $ref: "#/components/schemas/PaymentMethod"
+        - name: status
+          in: query
+          description: Filter by payment transaction status.
+          schema:
+            $ref: "#/components/schemas/PaymentTransactionStatus"
+        - name: unallocatedOnly
+          in: query
+          description: When true, return only payments with remaining unallocated balance.
+          schema:
+            type: boolean
+        - name: from
+          in: query
+          description: Inclusive lower bound for receivedAt (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Inclusive upper bound for receivedAt (ISO-8601).
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: Maximum number of payments to return (1-100).
+          schema:
+            type: integer
+            default: 25
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated payment list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: recordPayment
+      summary: Record customer payment
+      description: Records a manual customer payment and optionally allocates it to one or more issued invoices atomically.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key to prevent duplicate payment recording on retry.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequest"
+      responses:
+        "201":
+          description: Payment recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/payments/{paymentId}:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/PaymentId"
+    get:
+      operationId: getPayment
+      summary: Get payment details
+      description: Retrieves a recorded payment and its invoice allocations within the active business tenant.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Payment details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/businesses/{businessId}/payments/{paymentId}/allocations:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/PaymentId"
+    post:
+      operationId: allocatePayment
+      summary: Allocate payment to invoices
+      description: Allocates remaining unallocated balance from an existing payment to one or more issued customer invoices and updates invoice and order payment statuses atomically.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          description: Optional expected payment version for optimistic concurrency control.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AllocatePaymentRequest"
+      responses:
+        "200":
+          description: Payment allocations applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/payment-reminders:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listPaymentReminders
+      summary: List payment reminders
+      description: Returns a paginated list of payment reminders for the active business.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter by reminder status.
+          schema:
+            $ref: "#/components/schemas/ReminderStatus"
+        - name: channel
+          in: query
+          description: Filter by reminder channel.
+          schema:
+            $ref: "#/components/schemas/ReminderChannel"
+        - name: customerId
+          in: query
+          description: Filter reminders for a specific customer.
+          schema:
+            type: string
+            format: uuid
+        - name: invoiceId
+          in: query
+          description: Filter reminders for a specific invoice.
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          description: Maximum number of reminders to return (1-100).
+          schema:
+            type: integer
+            default: 25
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated payment reminder list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentReminderListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createPaymentReminder
+      summary: Send or schedule payment reminder
+      description: Creates and queues (or schedules for future delivery) a payment reminder for an outstanding issued invoice.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key to prevent duplicate reminder requests on retry.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentReminderRequest"
+      responses:
+        "201":
+          description: Payment reminder queued or scheduled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentReminderDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/payment-reminders/{reminderId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ReminderId"
+    post:
+      operationId: cancelPaymentReminder
+      summary: Cancel scheduled payment reminder
+      description: Cancels a draft or scheduled payment reminder before dispatch.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Payment reminder cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentReminderDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1585,6 +1907,22 @@ components:
       in: path
       required: true
       description: Unique ID of the invoice.
+      schema:
+        type: string
+        format: uuid
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      description: Unique ID of the payment.
+      schema:
+        type: string
+        format: uuid
+    ReminderId:
+      name: reminderId
+      in: path
+      required: true
+      description: Unique ID of the payment reminder.
       schema:
         type: string
         format: uuid
@@ -2207,6 +2545,20 @@ components:
             - string
             - "null"
           format: date-time
+        totalBilledMinor:
+          type: integer
+          default: 0
+        totalPaidMinor:
+          type: integer
+          default: 0
+        outstandingMinor:
+          type: integer
+          default: 0
+        lastTransactionAt:
+          type:
+            - string
+            - "null"
+          format: date-time
         createdAt:
           type: string
           format: date-time
@@ -2277,6 +2629,53 @@ components:
                     - string
                     - "null"
 
+    CustomerLedgerEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - customerId
+        - date
+        - transactionType
+        - description
+        - debitMinor
+        - creditMinor
+        - runningBalanceMinor
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date-time
+        transactionType:
+          type: string
+          enum: [opening_balance, invoice, payment, credit_note]
+        description:
+          type: string
+        referenceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        referenceNumber:
+          type:
+            - string
+            - "null"
+        debitMinor:
+          type: integer
+        creditMinor:
+          type: integer
+        runningBalanceMinor:
+          type: integer
+
     CustomerLedgerSummary:
       type: object
       additionalProperties: false
@@ -2294,10 +2693,25 @@ components:
           type: integer
         totalPaidMinor:
           type: integer
+        allocatedMinor:
+          type: integer
+        unallocatedCreditMinor:
+          type: integer
         outstandingMinor:
+          type: integer
+        overdueMinor:
           type: integer
         currency:
           type: string
+        lastTransactionAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomerLedgerEntry"
 
     CustomerLedgerResponse:
       allOf:
@@ -3203,4 +3617,333 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/InvoiceShareData"
+
+    PaymentMethod:
+      type: string
+      enum: [cash, upi, card, bank_transfer, other]
+
+    PaymentTransactionStatus:
+      type: string
+      enum: [pending, completed, failed, refunded]
+
+    ReminderChannel:
+      type: string
+      enum: [email, sms, whatsapp]
+
+    ReminderStatus:
+      type: string
+      enum: [draft, scheduled, sent, delivered, failed, cancelled]
+
+    PaymentAllocationInput:
+      type: object
+      additionalProperties: false
+      required:
+        - invoiceId
+        - amountMinor
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        amountMinor:
+          type: integer
+          minimum: 1
+
+    PaymentAllocation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - paymentId
+        - invoiceId
+        - amountMinor
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        invoiceId:
+          type: string
+          format: uuid
+        invoiceNumber:
+          type:
+            - string
+            - "null"
+        amountMinor:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+
+    Payment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - customerId
+        - paymentNumber
+        - method
+        - status
+        - amountMinor
+        - allocatedMinor
+        - unallocatedMinor
+        - currency
+        - receivedAt
+        - version
+        - allocations
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        paymentNumber:
+          type: string
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        status:
+          $ref: "#/components/schemas/PaymentTransactionStatus"
+        amountMinor:
+          type: integer
+        allocatedMinor:
+          type: integer
+        unallocatedMinor:
+          type: integer
+        currency:
+          type: string
+        reference:
+          type:
+            - string
+            - "null"
+        notes:
+          type:
+            - string
+            - "null"
+        receivedAt:
+          type: string
+          format: date-time
+        recordedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        recordedByName:
+          type:
+            - string
+            - "null"
+        version:
+          type: integer
+        allocations:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentAllocation"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - customerId
+        - amountMinor
+        - method
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        invoiceId:
+          type: string
+          format: uuid
+          description: Optional single invoice ID to allocate the full amountMinor immediately. Mutually exclusive with allocations.
+        amountMinor:
+          type: integer
+          minimum: 1
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        receivedAt:
+          type: string
+          description: ISO-8601 timestamp or YYYY-MM-DD date. Defaults to current UTC time.
+        reference:
+          type: string
+          maxLength: 80
+        notes:
+          type: string
+          maxLength: 500
+        allocations:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/PaymentAllocationInput"
+
+    AllocatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - allocations
+      properties:
+        allocations:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/PaymentAllocationInput"
+
+    PaymentDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/Payment"
+
+    PaymentListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                payments:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Payment"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    PaymentReminder:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - customerId
+        - invoiceId
+        - outstandingMinor
+        - dueDate
+        - channel
+        - status
+        - message
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        customerMobile:
+          type:
+            - string
+            - "null"
+        customerEmail:
+          type:
+            - string
+            - "null"
+        invoiceId:
+          type: string
+          format: uuid
+        invoiceNumber:
+          type:
+            - string
+            - "null"
+        outstandingMinor:
+          type: integer
+        dueDate:
+          type: string
+          format: date-time
+        channel:
+          $ref: "#/components/schemas/ReminderChannel"
+        status:
+          $ref: "#/components/schemas/ReminderStatus"
+        lastSentAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        scheduledFor:
+          type:
+            - string
+            - "null"
+          format: date-time
+        message:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatePaymentReminderRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - invoiceId
+        - channel
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/ReminderChannel"
+        scheduledFor:
+          type: string
+          description: Optional future ISO-8601 timestamp or YYYY-MM-DD date to schedule the reminder.
+        message:
+          type: string
+          maxLength: 1000
+
+    PaymentReminderDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PaymentReminder"
+
+    PaymentReminderListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                reminders:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/PaymentReminder"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
 

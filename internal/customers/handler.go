@@ -195,7 +195,17 @@ func (h *Handler) GetCustomerLedger(w http.ResponseWriter, r *http.Request) {
 	}
 	customerID := chi.URLParam(r, "customerId")
 
-	ledger, err := h.service.GetCustomerLedger(r.Context(), tenant.BusinessID, customerID)
+	limit := 100
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		parsed, err := strconv.Atoi(limitStr)
+		if err != nil || parsed <= 0 {
+			httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_request", "limit must be a positive integer", nil, nil)
+			return
+		}
+		limit = parsed
+	}
+
+	ledger, err := h.service.GetCustomerLedger(r.Context(), tenant.BusinessID, customerID, limit)
 	if err != nil {
 		if errors.Is(err, ErrCustomerNotFound) {
 			httpserver.RespondError(w, r, http.StatusNotFound, "not_found", "Customer not found", nil, nil)
