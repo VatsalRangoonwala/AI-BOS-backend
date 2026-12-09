@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -946,6 +947,10 @@ func adjustInventoryForOrderTx(
 			WHERE business_id = $4 AND product_id = $5
 		`, newOnHand, newReserved, now, businessID, productID); err != nil {
 			return fmt.Errorf("update inventory balance: %w", err)
+		}
+
+		if err := outbox.EmitLowStockIfCrossedTx(ctx, tx, businessID, productID, onHand-reserved, newOnHand-newReserved, newOnHand, newReserved, now); err != nil {
+			return err
 		}
 	}
 

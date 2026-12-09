@@ -20,12 +20,28 @@ const (
 )
 
 type Config struct {
-	App      AppConfig
-	HTTP     HTTPConfig
-	Postgres PostgresConfig
-	Redis    RedisConfig
-	Worker   WorkerConfig
-	Auth     AuthConfig
+	App          AppConfig
+	HTTP         HTTPConfig
+	Postgres     PostgresConfig
+	Redis        RedisConfig
+	Worker       WorkerConfig
+	Auth         AuthConfig
+	Analytics    AnalyticsConfig
+	Notification NotificationConfig
+}
+
+type AnalyticsConfig struct {
+	CacheTTL time.Duration
+}
+
+type NotificationConfig struct {
+	ResendAPIKey          string
+	ResendBaseURL         string
+	EmailFrom             string
+	WhatsAppAccessToken   string
+	WhatsAppPhoneNumberID string
+	WhatsAppBaseURL       string
+	HTTPTimeout           time.Duration
 }
 
 type AuthConfig struct {
@@ -162,6 +178,18 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			JWTSecret:       []byte(jwtSecretValue),
 			AccessTokenTTL:  parseDuration(lookup, "ACCESS_TOKEN_TTL", "15m", &validationErrors),
 			RefreshTokenTTL: parseDuration(lookup, "REFRESH_TOKEN_TTL", "168h", &validationErrors),
+		},
+		Analytics: AnalyticsConfig{
+			CacheTTL: parseDuration(lookup, "ANALYTICS_CACHE_TTL", "15s", &validationErrors),
+		},
+		Notification: NotificationConfig{
+			ResendAPIKey:          valueOrDefault(lookup, "RESEND_API_KEY", ""),
+			ResendBaseURL:         valueOrDefault(lookup, "RESEND_BASE_URL", "https://api.resend.com"),
+			EmailFrom:             valueOrDefault(lookup, "EMAIL_FROM", "AI-BOS <noreply@aibos.local>"),
+			WhatsAppAccessToken:   valueOrDefault(lookup, "WHATSAPP_ACCESS_TOKEN", ""),
+			WhatsAppPhoneNumberID: valueOrDefault(lookup, "WHATSAPP_PHONE_NUMBER_ID", ""),
+			WhatsAppBaseURL:       valueOrDefault(lookup, "WHATSAPP_BASE_URL", "https://graph.facebook.com/v21.0"),
+			HTTPTimeout:           parseDuration(lookup, "NOTIFICATION_HTTP_TIMEOUT", "10s", &validationErrors),
 		},
 	}
 
@@ -302,6 +330,18 @@ func validate(cfg *Config, validationErrors *[]error) {
 	positiveDuration("REDIS_WRITE_TIMEOUT", cfg.Redis.WriteTimeout, validationErrors)
 	positiveDuration("REDIS_HEALTH_TIMEOUT", cfg.Redis.HealthTimeout, validationErrors)
 	positiveDuration("WORKER_HEALTH_INTERVAL", cfg.Worker.HealthInterval, validationErrors)
+	positiveDuration("NOTIFICATION_HTTP_TIMEOUT", cfg.Notification.HTTPTimeout, validationErrors)
+	if cfg.Analytics.CacheTTL < 0 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("ANALYTICS_CACHE_TTL must not be negative"))
+	}
+	validateHTTPURL("RESEND_BASE_URL", cfg.Notification.ResendBaseURL, cfg.App.Environment, validationErrors)
+	validateHTTPURL("WHATSAPP_BASE_URL", cfg.Notification.WhatsAppBaseURL, cfg.App.Environment, validationErrors)
+	if cfg.Notification.ResendAPIKey != "" && strings.TrimSpace(cfg.Notification.EmailFrom) == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must not be empty when RESEND_API_KEY is set"))
+	}
+	if (cfg.Notification.WhatsAppAccessToken != "") != (cfg.Notification.WhatsAppPhoneNumberID != "") {
+		*validationErrors = append(*validationErrors, fmt.Errorf("WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured together"))
+	}
 
 	if cfg.HTTP.MaxBodyBytes <= 0 {
 		*validationErrors = append(*validationErrors, fmt.Errorf("HTTP_MAX_BODY_BYTES must be greater than zero"))
@@ -359,5 +399,20 @@ func validateDependencyURL(key, value, dependency string, environment Environmen
 		if environment == EnvironmentProduction && parsed.Scheme != "rediss" {
 			*validationErrors = append(*validationErrors, fmt.Errorf("REDIS_URL must use TLS in production"))
 		}
+	}
+}
+
+func validateHTTPURL(key, value string, environment Environment, validationErrors *[]error) {
+	if value == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("%s must not be empty", key))
+		return
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		*validationErrors = append(*validationErrors, fmt.Errorf("%s must be a valid HTTP/HTTPS URL", key))
+		return
+	}
+	if environment == EnvironmentProduction && parsed.Scheme != "https" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("%s must use HTTPS in production", key))
 	}
 }

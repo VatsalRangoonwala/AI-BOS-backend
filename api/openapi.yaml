@@ -1868,6 +1868,447 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/businesses/{businessId}/dashboard/summary:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getDashboardSummary
+      summary: Get business dashboard summary
+      description: Returns server-computed sales, collections, receivables, inventory risk, recent orders, and operational insights for the requested date window.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          description: Optional window start (ISO-8601 timestamp or YYYY-MM-DD). Defaults to 30 days ago in the business timezone.
+          schema:
+            type: string
+        - name: to
+          in: query
+          description: Optional window end (ISO-8601 timestamp or YYYY-MM-DD). Defaults to today in the business timezone.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Dashboard summary retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardSummaryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/dashboard/sales:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getDashboardSales
+      summary: Get sales analytics and trends
+      description: Returns time-bucketed revenue/collection trends, category breakdown, payment method mix, and top-selling products.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: granularity
+          in: query
+          description: Trend bucket granularity.
+          schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            default: day
+        - name: from
+          in: query
+          schema:
+            type: string
+        - name: to
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Sales analytics retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SalesAnalyticsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/dashboard/inventory:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getDashboardInventory
+      summary: Get inventory analytics and velocity
+      description: Returns stock valuation, category rollup, sales velocity, and reorder recommendations.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+        - name: to
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Inventory analytics retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InventoryAnalyticsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/dashboard/customers:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getDashboardCustomers
+      summary: Get customer analytics and rankings
+      description: Returns customer acquisition/retention metrics, overdue exposure, and ranked customer balances.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+        - name: to
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Customer analytics retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerAnalyticsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/notifications:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listNotifications
+      summary: List business notifications
+      description: Lists tenant-scoped in-app notifications with category/unread filters, cursor pagination, and total unread count.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/NotificationCategory"
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Notifications retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/notifications/read-all:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    post:
+      operationId: markAllNotificationsRead
+      summary: Mark all notifications as read
+      description: Marks all unread notifications (optionally filtered by category) as read in the active business.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MarkAllNotificationsReadRequest"
+      responses:
+        "200":
+          description: Notifications marked as read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarkAllNotificationsReadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/notifications/{notificationId}:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/NotificationId"
+    patch:
+      operationId: updateNotificationReadState
+      summary: Update notification read state
+      description: Marks an individual notification as read or unread.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationRequest"
+      responses:
+        "200":
+          description: Notification updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteNotification
+      summary: Dismiss a notification
+      description: Soft-deletes a notification from the tenant notification center.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Notification dismissed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessMessageResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/businesses/{businessId}/notification-preferences:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getNotificationPreferences
+      summary: Get notification preferences
+      description: Retrieves channel, event-category, and consent preferences for the active business.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Notification preferences retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferencesResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    patch:
+      operationId: updateNotificationPreferences
+      summary: Update notification preferences
+      description: Updates channel toggles, event preferences, and WhatsApp consent settings (owner/admin only).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationPreferencesRequest"
+      responses:
+        "200":
+          description: Notification preferences updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferencesResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/notification-deliveries:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listNotificationDeliveries
+      summary: List external notification delivery attempts
+      description: Lists redacted email/WhatsApp/SMS delivery logs and failure reasons for owner/admin visibility.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: channel
+          in: query
+          schema:
+            $ref: "#/components/schemas/ReminderChannel"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/NotificationDeliveryStatus"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Delivery logs retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationDeliveryListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/outbox-events:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listOutboxEvents
+      summary: List tenant outbox events
+      description: Lists outbox jobs (including dead-letter failures) for owner/admin operational visibility.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/OutboxEventStatus"
+        - name: eventType
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Outbox events retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutboxEventListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/outbox-events/{eventId}/replay:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/EventId"
+    post:
+      operationId: replayOutboxEvent
+      summary: Replay a failed or dead-letter outbox event
+      description: Re-queues a dead-lettered or pending outbox event for immediate worker retry (owner/admin only).
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Outbox event re-queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutboxEventDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1923,6 +2364,22 @@ components:
       in: path
       required: true
       description: Unique ID of the payment reminder.
+      schema:
+        type: string
+        format: uuid
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      description: Unique ID of the notification.
+      schema:
+        type: string
+        format: uuid
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      description: Unique ID of the outbox event.
       schema:
         type: string
         format: uuid
@@ -3942,6 +4399,1162 @@ components:
                   type: array
                   items:
                     $ref: "#/components/schemas/PaymentReminder"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    AnalyticsPeriod:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+        - previousFrom
+        - previousTo
+        - days
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        previousFrom:
+          type: string
+          format: date-time
+        previousTo:
+          type: string
+          format: date-time
+        days:
+          type: integer
+
+    AnalyticsTrendPoint:
+      type: object
+      additionalProperties: false
+      required:
+        - label
+        - bucketStart
+        - valueMinor
+        - previousValueMinor
+        - collectedMinor
+        - outstandingMinor
+        - orderCount
+        - invoiceCount
+      properties:
+        label:
+          type: string
+        bucketStart:
+          type: string
+          format: date-time
+        valueMinor:
+          type: integer
+        previousValueMinor:
+          type: integer
+        collectedMinor:
+          type: integer
+        outstandingMinor:
+          type: integer
+        orderCount:
+          type: integer
+        invoiceCount:
+          type: integer
+
+    DashboardStockStatus:
+      type: string
+      enum:
+        - in_stock
+        - low_stock
+        - out_of_stock
+
+    DashboardRankedProduct:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - name
+        - sku
+        - category
+        - salesMinor
+        - unitsSold
+        - availableStock
+        - reorderLevel
+        - stockStatus
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sku:
+          type: string
+        category:
+          type: string
+        salesMinor:
+          type: integer
+        unitsSold:
+          type: integer
+        availableStock:
+          type: integer
+        reorderLevel:
+          type: integer
+        stockStatus:
+          $ref: "#/components/schemas/DashboardStockStatus"
+
+    DashboardRankedCustomer:
+      type: object
+      additionalProperties: false
+      required:
+        - customerId
+        - name
+        - totalBilledMinor
+        - totalPaidMinor
+        - outstandingMinor
+        - overdueMinor
+        - orderCount
+        - invoiceCount
+        - status
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        totalBilledMinor:
+          type: integer
+        totalPaidMinor:
+          type: integer
+        outstandingMinor:
+          type: integer
+        overdueMinor:
+          type: integer
+        orderCount:
+          type: integer
+        invoiceCount:
+          type: integer
+        lastTransactionAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        status:
+          type: string
+
+    PaymentMethodTotal:
+      type: object
+      additionalProperties: false
+      required:
+        - method
+        - amountMinor
+        - count
+      properties:
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        amountMinor:
+          type: integer
+        count:
+          type: integer
+
+    DashboardOrderSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - orderNumber
+        - customerId
+        - totalMinor
+        - currency
+        - status
+        - paymentStatus
+        - orderDate
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        totalMinor:
+          type: integer
+        currency:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        paymentStatus:
+          $ref: "#/components/schemas/PaymentStatus"
+        orderDate:
+          type: string
+          format: date-time
+
+    DashboardLowStockProduct:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - name
+        - sku
+        - category
+        - unit
+        - onHand
+        - reserved
+        - available
+        - reorderLevel
+        - stockStatus
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sku:
+          type: string
+        category:
+          type: string
+        unit:
+          type: string
+        onHand:
+          type: integer
+        reserved:
+          type: integer
+        available:
+          type: integer
+        reorderLevel:
+          type: integer
+        stockStatus:
+          $ref: "#/components/schemas/DashboardStockStatus"
+
+    DashboardOutstandingInvoice:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - invoiceNumber
+        - customerId
+        - dueDate
+        - totalMinor
+        - amountPaidMinor
+        - balanceDueMinor
+        - currency
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        invoiceNumber:
+          type: string
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type:
+            - string
+            - "null"
+        customerPhone:
+          type:
+            - string
+            - "null"
+        dueDate:
+          type: string
+          format: date-time
+        totalMinor:
+          type: integer
+        amountPaidMinor:
+          type: integer
+        balanceDueMinor:
+          type: integer
+        currency:
+          type: string
+        status:
+          $ref: "#/components/schemas/InvoiceStatus"
+
+    DashboardSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - currency
+        - timezone
+        - period
+        - todaySalesMinor
+        - yesterdaySalesMinor
+        - todaySalesGrowthPercent
+        - grossSalesMinor
+        - previousGrossSalesMinor
+        - salesGrowthPercent
+        - collectedMinor
+        - previousCollectedMinor
+        - collectedGrowthPercent
+        - outstandingMinor
+        - overdueMinor
+        - overdueInvoiceCount
+        - totalOrders
+        - pendingOrders
+        - completedOrders
+        - totalInvoices
+        - averageOrderValueMinor
+        - totalCustomers
+        - newCustomers
+        - returningCustomers
+        - inventoryCostValueMinor
+        - inventoryRetailValueMinor
+        - lowStockCount
+        - outOfStockCount
+        - stockAlertCount
+        - revenueTrend
+        - topProducts
+        - topCustomers
+        - paymentMethodTotals
+        - recentOrders
+        - lowStockProducts
+        - outstandingInvoices
+        - insights
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        timezone:
+          type: string
+        period:
+          $ref: "#/components/schemas/AnalyticsPeriod"
+        todaySalesMinor:
+          type: integer
+        yesterdaySalesMinor:
+          type: integer
+        todaySalesGrowthPercent:
+          type: number
+        grossSalesMinor:
+          type: integer
+        previousGrossSalesMinor:
+          type: integer
+        salesGrowthPercent:
+          type: number
+        collectedMinor:
+          type: integer
+        previousCollectedMinor:
+          type: integer
+        collectedGrowthPercent:
+          type: number
+        outstandingMinor:
+          type: integer
+        overdueMinor:
+          type: integer
+        overdueInvoiceCount:
+          type: integer
+        totalOrders:
+          type: integer
+        pendingOrders:
+          type: integer
+        completedOrders:
+          type: integer
+        totalInvoices:
+          type: integer
+        averageOrderValueMinor:
+          type: integer
+        totalCustomers:
+          type: integer
+        newCustomers:
+          type: integer
+        returningCustomers:
+          type: integer
+        inventoryCostValueMinor:
+          type: integer
+        inventoryRetailValueMinor:
+          type: integer
+        lowStockCount:
+          type: integer
+        outOfStockCount:
+          type: integer
+        stockAlertCount:
+          type: integer
+        revenueTrend:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnalyticsTrendPoint"
+        topProducts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardRankedProduct"
+        topCustomers:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardRankedCustomer"
+        paymentMethodTotals:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentMethodTotal"
+        recentOrders:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardOrderSummary"
+        lowStockProducts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardLowStockProduct"
+        outstandingInvoices:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardOutstandingInvoice"
+        insights:
+          type: array
+          items:
+            type: string
+
+    DashboardSummaryResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/DashboardSummary"
+
+    CategorySalesItem:
+      type: object
+      additionalProperties: false
+      required:
+        - category
+        - salesMinor
+        - unitsSold
+        - sharePercent
+      properties:
+        category:
+          type: string
+        salesMinor:
+          type: integer
+        unitsSold:
+          type: integer
+        sharePercent:
+          type: number
+
+    SalesAnalytics:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - currency
+        - timezone
+        - granularity
+        - period
+        - grossSalesMinor
+        - previousGrossSalesMinor
+        - salesGrowthPercent
+        - collectedMinor
+        - previousCollectedMinor
+        - outstandingMinor
+        - overdueMinor
+        - totalOrders
+        - totalInvoices
+        - averageOrderValueMinor
+        - collectionRatePercent
+        - trend
+        - categoryBreakdown
+        - topProducts
+        - paymentMethods
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        timezone:
+          type: string
+        granularity:
+          type: string
+          enum:
+            - day
+            - week
+            - month
+        period:
+          $ref: "#/components/schemas/AnalyticsPeriod"
+        grossSalesMinor:
+          type: integer
+        previousGrossSalesMinor:
+          type: integer
+        salesGrowthPercent:
+          type: number
+        collectedMinor:
+          type: integer
+        previousCollectedMinor:
+          type: integer
+        outstandingMinor:
+          type: integer
+        overdueMinor:
+          type: integer
+        totalOrders:
+          type: integer
+        totalInvoices:
+          type: integer
+        averageOrderValueMinor:
+          type: integer
+        collectionRatePercent:
+          type: number
+        trend:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnalyticsTrendPoint"
+        categoryBreakdown:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategorySalesItem"
+        topProducts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardRankedProduct"
+        paymentMethods:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentMethodTotal"
+
+    SalesAnalyticsResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/SalesAnalytics"
+
+    CategoryInventoryItem:
+      type: object
+      additionalProperties: false
+      required:
+        - category
+        - productCount
+        - onHand
+        - available
+        - costValueMinor
+        - retailValueMinor
+        - lowStockCount
+        - outOfStockCount
+      properties:
+        category:
+          type: string
+        productCount:
+          type: integer
+        onHand:
+          type: integer
+        available:
+          type: integer
+        costValueMinor:
+          type: integer
+        retailValueMinor:
+          type: integer
+        lowStockCount:
+          type: integer
+        outOfStockCount:
+          type: integer
+
+    InventoryVelocityItem:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - name
+        - sku
+        - category
+        - unit
+        - onHand
+        - reserved
+        - available
+        - reorderLevel
+        - costPriceMinor
+        - salePriceMinor
+        - unitsSold
+        - weeklyVelocity
+        - suggestedReorderQty
+        - stockStatus
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sku:
+          type: string
+        category:
+          type: string
+        unit:
+          type: string
+        onHand:
+          type: integer
+        reserved:
+          type: integer
+        available:
+          type: integer
+        reorderLevel:
+          type: integer
+        costPriceMinor:
+          type: integer
+        salePriceMinor:
+          type: integer
+        unitsSold:
+          type: integer
+        weeklyVelocity:
+          type: number
+        suggestedReorderQty:
+          type: integer
+        stockStatus:
+          $ref: "#/components/schemas/DashboardStockStatus"
+
+    InventoryAnalytics:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - currency
+        - period
+        - totalProducts
+        - healthyStockCount
+        - lowStockCount
+        - outOfStockCount
+        - fastMovingCount
+        - totalOnHand
+        - totalReserved
+        - totalAvailable
+        - costValueMinor
+        - retailValueMinor
+        - byCategory
+        - items
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        period:
+          $ref: "#/components/schemas/AnalyticsPeriod"
+        totalProducts:
+          type: integer
+        healthyStockCount:
+          type: integer
+        lowStockCount:
+          type: integer
+        outOfStockCount:
+          type: integer
+        fastMovingCount:
+          type: integer
+        totalOnHand:
+          type: integer
+        totalReserved:
+          type: integer
+        totalAvailable:
+          type: integer
+        costValueMinor:
+          type: integer
+        retailValueMinor:
+          type: integer
+        byCategory:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategoryInventoryItem"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InventoryVelocityItem"
+
+    InventoryAnalyticsResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/InventoryAnalytics"
+
+    CustomerAcquisitionPoint:
+      type: object
+      additionalProperties: false
+      required:
+        - label
+        - bucketStart
+        - newCustomers
+        - returningCustomers
+      properties:
+        label:
+          type: string
+        bucketStart:
+          type: string
+          format: date-time
+        newCustomers:
+          type: integer
+        returningCustomers:
+          type: integer
+
+    CustomerAnalytics:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - currency
+        - timezone
+        - period
+        - totalCustomers
+        - activeCustomers
+        - newCustomers
+        - returningCustomers
+        - totalBilledMinor
+        - totalPaidMinor
+        - outstandingMinor
+        - overdueMinor
+        - unallocatedCreditMinor
+        - acquisitionTrend
+        - topCustomers
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        timezone:
+          type: string
+        period:
+          $ref: "#/components/schemas/AnalyticsPeriod"
+        totalCustomers:
+          type: integer
+        activeCustomers:
+          type: integer
+        newCustomers:
+          type: integer
+        returningCustomers:
+          type: integer
+        totalBilledMinor:
+          type: integer
+        totalPaidMinor:
+          type: integer
+        outstandingMinor:
+          type: integer
+        overdueMinor:
+          type: integer
+        unallocatedCreditMinor:
+          type: integer
+        acquisitionTrend:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomerAcquisitionPoint"
+        topCustomers:
+          type: array
+          items:
+            $ref: "#/components/schemas/DashboardRankedCustomer"
+
+    CustomerAnalyticsResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/CustomerAnalytics"
+
+    NotificationType:
+      type: string
+      enum:
+        - low_stock_alert
+        - payment_received
+        - payment_overdue
+        - invoice_viewed
+        - order_updated
+        - subscription_alert
+        - team_activity
+        - ai_recommendation
+
+    NotificationCategory:
+      type: string
+      enum:
+        - inventory
+        - payments
+        - orders
+        - system
+
+    Notification:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - type
+        - category
+        - title
+        - description
+        - isRead
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/NotificationType"
+        category:
+          $ref: "#/components/schemas/NotificationCategory"
+        title:
+          type: string
+        description:
+          type: string
+        href:
+          type:
+            - string
+            - "null"
+        entityType:
+          type:
+            - string
+            - "null"
+        entityId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        isRead:
+          type: boolean
+        readAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    NotificationDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/Notification"
+
+    NotificationListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                notifications:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Notification"
+                unreadCount:
+                  type: integer
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    UpdateNotificationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - isRead
+      properties:
+        isRead:
+          type: boolean
+
+    MarkAllNotificationsReadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        category:
+          $ref: "#/components/schemas/NotificationCategory"
+
+    MarkAllNotificationsReadResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - updatedCount
+              properties:
+                updatedCount:
+                  type: integer
+
+    NotificationPreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - emailEnabled
+        - smsEnabled
+        - whatsappEnabled
+        - paymentRemindersEnabled
+        - stockAlertsEnabled
+        - orderUpdatesEnabled
+        - weeklySummaryEnabled
+        - whatsappOptedIn
+        - updatedAt
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        emailEnabled:
+          type: boolean
+        smsEnabled:
+          type: boolean
+        whatsappEnabled:
+          type: boolean
+        paymentRemindersEnabled:
+          type: boolean
+        stockAlertsEnabled:
+          type: boolean
+        orderUpdatesEnabled:
+          type: boolean
+        weeklySummaryEnabled:
+          type: boolean
+        notificationEmail:
+          type:
+            - string
+            - "null"
+        whatsappPhone:
+          type:
+            - string
+            - "null"
+        smsPhone:
+          type:
+            - string
+            - "null"
+        whatsappOptedIn:
+          type: boolean
+        whatsappOptedInAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateNotificationPreferencesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        emailEnabled:
+          type: boolean
+        smsEnabled:
+          type: boolean
+        whatsappEnabled:
+          type: boolean
+        paymentRemindersEnabled:
+          type: boolean
+        stockAlertsEnabled:
+          type: boolean
+        orderUpdatesEnabled:
+          type: boolean
+        weeklySummaryEnabled:
+          type: boolean
+        notificationEmail:
+          type:
+            - string
+            - "null"
+        whatsappPhone:
+          type:
+            - string
+            - "null"
+        smsPhone:
+          type:
+            - string
+            - "null"
+        whatsappOptedIn:
+          type: boolean
+
+    NotificationPreferencesResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/NotificationPreferences"
+
+    NotificationDeliveryStatus:
+      type: string
+      enum:
+        - pending
+        - sent
+        - delivered
+        - failed
+        - suppressed
+
+    NotificationDelivery:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - sourceType
+        - channel
+        - template
+        - destinationMasked
+        - consentSource
+        - status
+        - provider
+        - attempts
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        outboxEventId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        sourceType:
+          type: string
+        sourceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/ReminderChannel"
+        template:
+          type: string
+        destinationMasked:
+          type: string
+        consentSource:
+          type: string
+        status:
+          $ref: "#/components/schemas/NotificationDeliveryStatus"
+        provider:
+          type: string
+        providerMessageId:
+          type:
+            - string
+            - "null"
+        attempts:
+          type: integer
+        lastError:
+          type:
+            - string
+            - "null"
+        sentAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    NotificationDeliveryListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                deliveries:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/NotificationDelivery"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    OutboxEventStatus:
+      type: string
+      enum:
+        - pending
+        - processing
+        - processed
+        - dead_letter
+
+    OutboxEventSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - aggregateType
+        - aggregateId
+        - eventType
+        - status
+        - attempts
+        - availableAt
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        aggregateType:
+          type: string
+        aggregateId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+        status:
+          $ref: "#/components/schemas/OutboxEventStatus"
+        attempts:
+          type: integer
+        lastError:
+          type:
+            - string
+            - "null"
+        availableAt:
+          type: string
+          format: date-time
+        lockedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        processedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    OutboxEventDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/OutboxEventSummary"
+
+    OutboxEventListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                events:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/OutboxEventSummary"
                 nextCursor:
                   type:
                     - string

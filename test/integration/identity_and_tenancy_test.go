@@ -15,14 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/analytics"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/businesses"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/customers"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/notifications"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/payments"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
@@ -86,16 +89,32 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	paymentService := payments.NewService(paymentRepo)
 	paymentHandler := payments.NewHandler(paymentService)
 
+	analyticsCache := analytics.NewRedisCache(cache.RawClient(), 15*time.Second)
+	analyticsRepo := analytics.NewRepository(database.RawPool())
+	analyticsService := analytics.NewService(analyticsRepo, analyticsCache)
+	analyticsHandler := analytics.NewHandler(analyticsService)
+
+	notifRepo := notifications.NewRepository(database.RawPool())
+	notifProviders := notifications.NewProviderBundle(config.NotificationConfig{HTTPTimeout: 2 * time.Second}, true)
+	notifService := notifications.NewService(notifRepo, notifProviders)
+	notifHandler := notifications.NewHandler(notifService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
-		Customers:        customerHandler.Routes(),
-		Products:         catalogHandler.ProductRoutes(),
-		Inventory:        catalogHandler.InventoryRoutes(),
-		Orders:           orderHandler.Routes(),
-		Invoices:         invoiceHandler.Routes(),
-		Payments:         paymentHandler.Routes(),
-		PaymentReminders: paymentHandler.ReminderRoutes(),
+		Customers:               customerHandler.Routes(),
+		Products:                catalogHandler.ProductRoutes(),
+		Inventory:               catalogHandler.InventoryRoutes(),
+		Orders:                  orderHandler.Routes(),
+		Invoices:                invoiceHandler.Routes(),
+		Payments:                paymentHandler.Routes(),
+		PaymentReminders:        paymentHandler.ReminderRoutes(),
+		Dashboard:               analyticsHandler.Routes(),
+		Notifications:           notifHandler.NotificationRoutes(),
+		NotificationPreferences: notifHandler.PreferenceRoutes(),
+		NotificationDeliveries:  notifHandler.DeliveryRoutes(),
+		OutboxEvents:            notifHandler.OutboxRoutes(),
+		AnalyticsInvalidator:    analyticsCache,
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())

@@ -2,6 +2,7 @@ package businesses
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -284,17 +285,46 @@ func (r *Repository) InviteMember(ctx context.Context, businessID string, caller
 
 	now := time.Now().UTC()
 	memberID := uuid.NewString()
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin invite member tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
 	insertQuery := `
 		INSERT INTO memberships (id, business_id, user_id, role, status, invited_at, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, 'invited', $5, $5, $5)
 	`
-	_, err = r.pool.Exec(ctx, insertQuery, memberID, businessID, targetUser.ID, role, now)
+	_, err = tx.Exec(ctx, insertQuery, memberID, businessID, targetUser.ID, role, now)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrMemberAlreadyExists
 		}
 		return nil, fmt.Errorf("insert invitation: %w", err)
+	}
+
+	outboxPayload, err := json.Marshal(map[string]any{
+		"memberId": memberID,
+		"userId":   targetUser.ID,
+		"fullName": targetUser.FullName,
+		"email":    targetUser.Email,
+		"role":     role,
+	})
+	if err != nil {
+		outboxPayload = []byte("{}")
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (
+			id, business_id, aggregate_type, aggregate_id, event_type, payload, available_at, created_at
+		) VALUES ($1, $2, 'membership', $3, 'member.invited', $4, $5, $5)
+	`, uuid.NewString(), businessID, memberID, outboxPayload, now); err != nil {
+		return nil, fmt.Errorf("insert member.invited outbox event: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit invite member tx: %w", err)
 	}
 
 	return &MemberDetail{

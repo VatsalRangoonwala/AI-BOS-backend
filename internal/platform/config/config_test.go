@@ -121,6 +121,36 @@ func TestLoadFromParsesDurations(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesAnalyticsAndNotificationSettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":                   "local",
+		"ANALYTICS_CACHE_TTL":       "30s",
+		"NOTIFICATION_HTTP_TIMEOUT": "5s",
+		"RESEND_API_KEY":            "re_test_123",
+		"EMAIL_FROM":                "Billing <billing@example.com>",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() error = %v", err)
+	}
+	if cfg.Analytics.CacheTTL != 30*time.Second || cfg.Notification.HTTPTimeout != 5*time.Second {
+		t.Fatalf("unexpected durations: analytics=%s notif=%s", cfg.Analytics.CacheTTL, cfg.Notification.HTTPTimeout)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":               "local",
+		"ANALYTICS_CACHE_TTL":   "-1s",
+		"WHATSAPP_ACCESS_TOKEN": "secret-wa-token",
+	}))
+	if err == nil || strings.Contains(err.Error(), "secret-wa-token") {
+		t.Fatalf("expected error without secret leak, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "ANALYTICS_CACHE_TTL") || !strings.Contains(err.Error(), "WHATSAPP_PHONE_NUMBER_ID") {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

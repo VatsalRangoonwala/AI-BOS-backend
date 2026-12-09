@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -585,6 +586,10 @@ func (r *Repository) RecordStockAdjustment(ctx context.Context, businessID strin
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert stock movement: %w", err)
+	}
+
+	if err := outbox.EmitLowStockIfCrossedTx(ctx, tx, businessID, input.ProductID, onHand-reserved, newOnHand-reserved, newOnHand, reserved, now); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

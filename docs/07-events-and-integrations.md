@@ -57,7 +57,7 @@ Create checkout/subscription records before redirecting the user. Verify webhook
 
 Keep provider calls behind an interface with timeout, retry, model/config version, request ID, usage, and error metrics. API keys live only in server secrets. See [AI assistant design](06-ai-assistant.md) for tool authorization and confirmation.
 
-## Notification preferences
+## Notification preferences & delivery tracking
 
-Business and customer preferences must be checked immediately before enqueueing and again before sending. Record channel, template, destination hash/masked destination, consent source, and outcome for support without exposing unnecessary PII.
+Business preferences (`notification_preferences`) and consent flags (`whatsappOptedIn`) are checked in the worker immediately before dispatching external notifications. External send attempts are recorded idempotently in `notification_deliveries` using masked destinations and SHA-256 destination hashes (`destination_masked`, `destination_hash`) without exposing raw email/phone PII in ordinary logs. Owners/admins can inspect delivery attempts via `GET /businesses/{businessId}/notification-deliveries` and inspect or replay dead-lettered jobs via `GET /businesses/{businessId}/outbox-events` and `POST /businesses/{businessId}/outbox-events/{eventId}/replay`.
 

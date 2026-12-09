@@ -8,12 +8,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/analytics"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/businesses"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/customers"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/identity"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/invoices"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/notifications"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/payments"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
@@ -96,16 +98,33 @@ func run(bootstrapLogger *slog.Logger) error {
 	paymentService := payments.NewService(paymentRepo)
 	paymentHandler := payments.NewHandler(paymentService)
 
+	analyticsCache := analytics.NewRedisCache(cache.RawClient(), cfg.Analytics.CacheTTL)
+	analyticsRepo := analytics.NewRepository(database.RawPool())
+	analyticsService := analytics.NewService(analyticsRepo, analyticsCache)
+	analyticsHandler := analytics.NewHandler(analyticsService)
+
+	isLocalOrTest := cfg.App.Environment == config.EnvironmentLocal || cfg.App.Environment == config.EnvironmentTest
+	notifRepo := notifications.NewRepository(database.RawPool())
+	notifProviders := notifications.NewProviderBundle(cfg.Notification, isLocalOrTest)
+	notifService := notifications.NewService(notifRepo, notifProviders)
+	notifHandler := notifications.NewHandler(notifService)
+
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
-		Customers:        customerHandler.Routes(),
-		Products:         catalogHandler.ProductRoutes(),
-		Inventory:        catalogHandler.InventoryRoutes(),
-		Orders:           orderHandler.Routes(),
-		Invoices:         invoiceHandler.Routes(),
-		Payments:         paymentHandler.Routes(),
-		PaymentReminders: paymentHandler.ReminderRoutes(),
+		Customers:               customerHandler.Routes(),
+		Products:                catalogHandler.ProductRoutes(),
+		Inventory:               catalogHandler.InventoryRoutes(),
+		Orders:                  orderHandler.Routes(),
+		Invoices:                invoiceHandler.Routes(),
+		Payments:                paymentHandler.Routes(),
+		PaymentReminders:        paymentHandler.ReminderRoutes(),
+		Dashboard:               analyticsHandler.Routes(),
+		Notifications:           notifHandler.NotificationRoutes(),
+		NotificationPreferences: notifHandler.PreferenceRoutes(),
+		NotificationDeliveries:  notifHandler.DeliveryRoutes(),
+		OutboxEvents:            notifHandler.OutboxRoutes(),
+		AnalyticsInvalidator:    analyticsCache,
 	})
 
 	userRepo := identity.NewRepository(database.RawPool())

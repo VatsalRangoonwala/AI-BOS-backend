@@ -10,16 +10,16 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | --- | --- |
 | Product scope | Drafted from `AI-BOS.md` |
 | Architecture | Implemented |
-| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, Invoices/Files, and Payments/Allocations/Reminders migrations) |
+| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, Invoices/Files, Payments/Allocations/Reminders, and Analytics/Notifications/Deliveries migrations) |
 | Backend foundation | Implemented |
-| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders, invoices, payments & reminders APIs implemented |
+| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders, invoices, payments & reminders, dashboard/analytics, notifications & preferences, deliveries & outbox replay APIs implemented |
 | Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, RBAC, tenant isolation, rate limiting, audit logs) |
 | Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency, live customer ledger) |
 | Orders | Implemented (Draft/pending/confirmed/processing/completed/cancelled, atomic stock reservation/deduction/release, `Idempotency-Key`, `If-Match`, audit & outbox events) |
 | Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF file metadata, share tracking) |
 | Payments & Reminders | Implemented (Manual payments, multi-invoice allocations, `Idempotency-Key`, `If-Match`, server-updated invoice/order payment status, live customer ledger, overdue sync, scheduled/immediate payment reminders) |
-| Analytics & Notifications | Next in Phase 4A |
-| AI assistant | Proposed |
+| Analytics & Notifications | Implemented (Dashboard summary, sales/inventory/customer analytics with Redis versioned caching, low-stock/order/payment/overdue/invite notifications, preferences & WhatsApp opt-in, Resend/WhatsApp Cloud provider adapters, masked delivery logs, outbox dead-letter visibility & replay) |
+| AI assistant | Next in Phase 4B |
 | Operations | Containerized & healthy |
 
 ## Reading order
@@ -99,6 +99,11 @@ The committed `.env.example` contains local-only values. The application does no
 | `REDIS_WRITE_TIMEOUT` | Redis write deadline | `2s` |
 | `REDIS_HEALTH_TIMEOUT` | Redis readiness deadline | `2s` |
 | `WORKER_HEALTH_INTERVAL` | Worker dependency-check interval | `30s` |
+| `ANALYTICS_CACHE_TTL` | Redis read-through cache TTL for dashboard/analytics | `15s` |
+| `NOTIFICATION_HTTP_TIMEOUT` | HTTP timeout for Resend/WhatsApp API calls | `10s` |
+| `EMAIL_FROM` | Sender address for Resend email delivery | `AI-BOS <noreply@aibos.local>` |
+| `RESEND_API_KEY`, `RESEND_BASE_URL` | Resend email API key (local uses noop when unset) and endpoint | None / `https://api.resend.com` |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BASE_URL` | WhatsApp Cloud API credentials and endpoint | None / `https://graph.facebook.com/v21.0` |
 
 `APP_ENV` is always required. `DATABASE_URL`, `REDIS_URL`, and `FRONTEND_ORIGINS` receive defaults only when it is explicitly `local`; they are required in every other environment. Production also requires PostgreSQL TLS, a `rediss://` Redis URL, and HTTPS frontend origins. Wildcard CORS origins are rejected. Connection URLs may contain credentials and must never be printed or committed.
 

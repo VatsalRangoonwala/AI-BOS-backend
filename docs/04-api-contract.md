@@ -143,7 +143,14 @@ GET    /businesses/{businessId}/subscription
 POST   /businesses/{businessId}/subscription/checkout
 POST   /businesses/{businessId}/subscription/cancel
 GET    /businesses/{businessId}/notifications
+POST   /businesses/{businessId}/notifications/read-all
+PATCH  /businesses/{businessId}/notifications/{notificationId}
+DELETE /businesses/{businessId}/notifications/{notificationId}
+GET    /businesses/{businessId}/notification-preferences
 PATCH  /businesses/{businessId}/notification-preferences
+GET    /businesses/{businessId}/notification-deliveries
+GET    /businesses/{businessId}/outbox-events
+POST   /businesses/{businessId}/outbox-events/{eventId}/replay
 POST   /webhooks/razorpay
 ```
 

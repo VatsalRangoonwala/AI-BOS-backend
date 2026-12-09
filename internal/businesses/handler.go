@@ -1,6 +1,7 @@
 package businesses
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,14 +11,24 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+type AnalyticsInvalidator interface {
+	InvalidateBusiness(ctx context.Context, businessID string)
+}
+
 type SubRouters struct {
-	Customers        chi.Router
-	Products         chi.Router
-	Inventory        chi.Router
-	Orders           chi.Router
-	Invoices         chi.Router
-	Payments         chi.Router
-	PaymentReminders chi.Router
+	Customers               chi.Router
+	Products                chi.Router
+	Inventory               chi.Router
+	Orders                  chi.Router
+	Invoices                chi.Router
+	Payments                chi.Router
+	PaymentReminders        chi.Router
+	Dashboard               chi.Router
+	Notifications           chi.Router
+	NotificationPreferences chi.Router
+	NotificationDeliveries  chi.Router
+	OutboxEvents            chi.Router
+	AnalyticsInvalidator    AnalyticsInvalidator
 }
 
 type Handler struct {
@@ -47,6 +58,9 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 
 	r.Route("/{businessId}", func(b chi.Router) {
 		b.Use(h.ResolveTenant)
+		if h.subRouters.AnalyticsInvalidator != nil {
+			b.Use(h.invalidateAnalyticsOnMutation)
+		}
 
 		b.Get("/", h.GetBusiness)
 		b.With(httpserver.RequireTenantRole("owner")).Patch("/", h.UpdateBusiness)
@@ -76,6 +90,21 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		}
 		if h.subRouters.PaymentReminders != nil {
 			b.Mount("/payment-reminders", h.subRouters.PaymentReminders)
+		}
+		if h.subRouters.Dashboard != nil {
+			b.Mount("/dashboard", h.subRouters.Dashboard)
+		}
+		if h.subRouters.Notifications != nil {
+			b.Mount("/notifications", h.subRouters.Notifications)
+		}
+		if h.subRouters.NotificationPreferences != nil {
+			b.Mount("/notification-preferences", h.subRouters.NotificationPreferences)
+		}
+		if h.subRouters.NotificationDeliveries != nil {
+			b.Mount("/notification-deliveries", h.subRouters.NotificationDeliveries)
+		}
+		if h.subRouters.OutboxEvents != nil {
+			b.Mount("/outbox-events", h.subRouters.OutboxEvents)
 		}
 	})
 
@@ -107,6 +136,36 @@ func (h *Handler) ResolveTenant(next http.Handler) http.Handler {
 			Role:       role,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (h *Handler) invalidateAnalyticsOnMutation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(cw, r)
+		if cw.status < http.StatusBadRequest {
+			if tenant, ok := authctx.TenantFromContext(r.Context()); ok {
+				h.subRouters.AnalyticsInvalidator.InvalidateBusiness(r.Context(), tenant.BusinessID)
+			}
+		}
 	})
 }
 

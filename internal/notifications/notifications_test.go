@@ -1,0 +1,418 @@
+package notifications
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/authctx"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/config"
+	"github.com/go-chi/chi/v5"
+)
+
+type stubStore struct {
+	prefs         *NotificationPreferences
+	notifications []Notification
+	dedupSeen     map[string]bool
+	deliveries    []RecordDeliveryInput
+	sentKeys      map[string]bool
+	shareCtx      *ShareInvoiceContext
+	remCtx        *ReminderDispatchContext
+	remStatuses   map[string]string
+	invDelivery   string
+}
+
+func newStubStore(bizID string) *stubStore {
+	return &stubStore{
+		prefs:       DefaultPreferences(bizID, time.Now().UTC()),
+		dedupSeen:   map[string]bool{},
+		sentKeys:    map[string]bool{},
+		remStatuses: map[string]string{},
+	}
+}
+
+func (s *stubStore) CreateNotification(_ context.Context, businessID string, in CreateNotificationInput) (*Notification, bool, error) {
+	if in.DedupKey != nil {
+		if s.dedupSeen[*in.DedupKey] {
+			return nil, false, nil
+		}
+		s.dedupSeen[*in.DedupKey] = true
+	}
+	n := Notification{
+		ID:          "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+		BusinessID:  businessID,
+		Type:        in.Type,
+		Category:    in.Category,
+		Title:       in.Title,
+		Description: in.Description,
+		Href:        in.Href,
+		EntityType:  in.EntityType,
+		EntityID:    in.EntityID,
+		CreatedAt:   time.Now().UTC(),
+	}
+	s.notifications = append(s.notifications, n)
+	return &n, true, nil
+}
+
+func (s *stubStore) ListNotifications(context.Context, string, ListNotificationsQuery) ([]Notification, int, string, error) {
+	return s.notifications, len(s.notifications), "", nil
+}
+
+func (s *stubStore) UpdateNotificationReadState(context.Context, string, string, string, bool, RequestMeta) (*Notification, error) {
+	return nil, ErrNotificationNotFound
+}
+
+func (s *stubStore) MarkAllNotificationsRead(context.Context, string, string, *NotificationCategory, RequestMeta) (int, error) {
+	return 0, nil
+}
+
+func (s *stubStore) DeleteNotification(context.Context, string, string, string, RequestMeta) error {
+	return ErrNotificationNotFound
+}
+
+func (s *stubStore) GetPreferences(context.Context, string) (*NotificationPreferences, error) {
+	return s.prefs, nil
+}
+
+func (s *stubStore) UpdatePreferences(_ context.Context, _ string, _ string, in UpdatePreferencesInput, _ RequestMeta) (*NotificationPreferences, error) {
+	if in.EmailEnabled != nil {
+		s.prefs.EmailEnabled = *in.EmailEnabled
+	}
+	if in.WhatsAppEnabled != nil {
+		s.prefs.WhatsAppEnabled = *in.WhatsAppEnabled
+	}
+	if in.WhatsAppOptedIn != nil {
+		s.prefs.WhatsAppOptedIn = *in.WhatsAppOptedIn
+	}
+	return s.prefs, nil
+}
+
+func (s *stubStore) ListDeliveries(context.Context, string, ListDeliveriesQuery) ([]NotificationDelivery, string, error) {
+	return []NotificationDelivery{}, "", nil
+}
+
+func (s *stubStore) ListOutboxEvents(context.Context, string, ListOutboxQuery) ([]OutboxEventSummary, string, error) {
+	return []OutboxEventSummary{}, "", nil
+}
+
+func (s *stubStore) ReplayOutboxEvent(context.Context, string, string, string, RequestMeta) (*OutboxEventSummary, error) {
+	return nil, ErrOutboxEventNotFound
+}
+
+func (s *stubStore) CheckDeliverySent(_ context.Context, _ string, key string) (bool, error) {
+	return s.sentKeys[key], nil
+}
+
+func (s *stubStore) UpsertDeliveryLog(_ context.Context, in RecordDeliveryInput) error {
+	s.deliveries = append(s.deliveries, in)
+	if in.Status == DeliverySent || in.Status == DeliverySuppressed {
+		s.sentKeys[in.IdempotencyKey] = true
+	}
+	return nil
+}
+
+func (s *stubStore) GetBusinessOwnerInfo(context.Context, string) (BusinessOwnerInfo, error) {
+	email := "owner@example.com"
+	return BusinessOwnerInfo{BusinessName: "Demo Shop", OwnerEmail: &email}, nil
+}
+
+func (s *stubStore) GetCustomerContact(context.Context, string, string) (CustomerContact, error) {
+	email := "cust@example.com"
+	return CustomerContact{Name: "Rahul", Email: &email}, nil
+}
+
+func (s *stubStore) GetInvoiceShareContext(context.Context, string, string) (*ShareInvoiceContext, error) {
+	return s.shareCtx, nil
+}
+
+func (s *stubStore) UpdateInvoiceDeliveryStatus(_ context.Context, _, _, status string) error {
+	s.invDelivery = status
+	return nil
+}
+
+func (s *stubStore) LoadReminderDispatchContext(context.Context, string, string) (*ReminderDispatchContext, error) {
+	return s.remCtx, nil
+}
+
+func (s *stubStore) UpdateReminderStatus(_ context.Context, _, reminderID, status string, _ *int64, _ *time.Time) error {
+	s.remStatuses[reminderID] = status
+	return nil
+}
+
+type fakeEmailSender struct {
+	calls int
+	err   error
+}
+
+func (f *fakeEmailSender) SendEmail(context.Context, EmailMessage) (SendResult, error) {
+	f.calls++
+	if f.err != nil {
+		return SendResult{}, f.err
+	}
+	return SendResult{Provider: "fake_resend", ProviderMessageID: "msg_123"}, nil
+}
+
+type fakeWhatsAppSender struct {
+	calls int
+	err   error
+}
+
+func (f *fakeWhatsAppSender) SendWhatsApp(context.Context, WhatsAppMessage) (SendResult, error) {
+	f.calls++
+	if f.err != nil {
+		return SendResult{}, f.err
+	}
+	return SendResult{Provider: "fake_wa", ProviderMessageID: "wamid_123"}, nil
+}
+
+func TestMaskingAndProviderSenders(t *testing.T) {
+	t.Parallel()
+
+	if got := MaskDestination(ChannelEmail, "rahul@example.com"); got != "r****@example.com" {
+		t.Fatalf("MaskDestination email = %q", got)
+	}
+	if got := MaskDestination(ChannelWhatsApp, "+919876543210"); got != "*********3210" {
+		t.Fatalf("MaskDestination phone = %q", got)
+	}
+	if HashDestination("Rahul@Example.com") != HashDestination("  rahul@example.com ") {
+		t.Fatal("HashDestination should normalize email case/whitespace")
+	}
+
+	var seenAuth, seenIdem string
+	resendSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenIdem = r.Header.Get("Idempotency-Key")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"re_123"}`))
+	}))
+	defer resendSrv.Close()
+
+	resend := NewResendEmailSender(resendSrv.URL, "re_key", "AI-BOS <no-reply@example.com>", resendSrv.Client())
+	res, err := resend.SendEmail(context.Background(), EmailMessage{
+		To:             "cust@example.com",
+		Subject:        "Invoice",
+		TextBody:       "Attached",
+		IdempotencyKey: "idem-1",
+	})
+	if err != nil {
+		t.Fatalf("Resend SendEmail error: %v", err)
+	}
+	if res.ProviderMessageID != "re_123" || seenAuth != "Bearer re_key" || seenIdem != "idem-1" {
+		t.Fatalf("unexpected resend result/headers: res=%+v auth=%q idem=%q", res, seenAuth, seenIdem)
+	}
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	}))
+	defer errSrv.Close()
+	badResend := NewResendEmailSender(errSrv.URL, "re_key", "from@example.com", errSrv.Client())
+	_, err = badResend.SendEmail(context.Background(), EmailMessage{To: "bad", Subject: "x", TextBody: "y"})
+	if !IsPermanentProviderError(err) {
+		t.Fatalf("expected 422 from Resend to be permanent provider error, got %v", err)
+	}
+
+	waSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/phone123/messages") {
+			t.Fatalf("unexpected WA path %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer waSrv.Close()
+	wa := NewWhatsAppCloudSender(waSrv.URL, "phone123", "wa_tok", waSrv.Client())
+	_, err = wa.SendWhatsApp(context.Background(), WhatsAppMessage{To: "+91 9876543210", BodyParams: []string{"Rahul"}})
+	if err == nil || IsPermanentProviderError(err) {
+		t.Fatalf("expected 429 from WhatsApp to be transient retryable error, got %v", err)
+	}
+
+	prodBundle := NewProviderBundle(config.NotificationConfig{HTTPTimeout: time.Second}, false)
+	if _, err := prodBundle.Email.SendEmail(context.Background(), EmailMessage{To: "a@b.com"}); !IsPermanentProviderError(err) {
+		t.Fatalf("expected unconfigured prod sender to fail permanently without faking delivery, got %v", err)
+	}
+}
+
+func TestOutboxHandlersPreferencesAndIdempotency(t *testing.T) {
+	t.Parallel()
+
+	bizID := "11111111-1111-1111-1111-111111111111"
+	store := newStubStore(bizID)
+	emailFake := &fakeEmailSender{}
+	waFake := &fakeWhatsAppSender{}
+	svc := NewService(store, ProviderBundle{
+		Email:    emailFake,
+		WhatsApp: waFake,
+		SMS:      LocalNoopSender{},
+	})
+
+	// Inventory low deduplication + single email dispatch
+	lowEv := outbox.Event{
+		ID:          "ev-low-1",
+		BusinessID:  bizID,
+		AggregateID: "22222222-2222-2222-2222-222222222222",
+		EventType:   "inventory.low",
+		Payload:     []byte(`{"productId":"22222222-2222-2222-2222-222222222222","productName":"Router","sku":"R1","available":2,"reorderLevel":5}`),
+	}
+	if err := svc.HandleInventoryLow(context.Background(), lowEv); err != nil {
+		t.Fatalf("HandleInventoryLow first error: %v", err)
+	}
+	if err := svc.HandleInventoryLow(context.Background(), lowEv); err != nil {
+		t.Fatalf("HandleInventoryLow duplicate error: %v", err)
+	}
+	if len(store.notifications) != 1 || emailFake.calls != 1 {
+		t.Fatalf("expected deduplicated low stock alert and 1 email; notifs=%d emailCalls=%d", len(store.notifications), emailFake.calls)
+	}
+
+	// Invoice share via WhatsApp suppressed until opted in
+	custPhone := "+919876543210"
+	store.shareCtx = &ShareInvoiceContext{
+		InvoiceNumber: "INV-1001",
+		CustomerID:    "33333333-3333-3333-3333-333333333333",
+		CustomerName:  "Asha",
+		CustomerPhone: &custPhone,
+		BusinessName:  "Demo",
+		TotalMinor:    100000,
+		BalanceDue:    100000,
+		Currency:      "INR",
+	}
+	shareEv := outbox.Event{
+		ID:          "ev-share-1",
+		BusinessID:  bizID,
+		AggregateID: "44444444-4444-4444-4444-444444444444",
+		EventType:   "invoice.shared",
+		Payload:     []byte(`{"channel":"whatsapp"}`),
+	}
+	if err := svc.HandleInvoiceShared(context.Background(), shareEv); err != nil {
+		t.Fatalf("HandleInvoiceShared error: %v", err)
+	}
+	if waFake.calls != 0 || store.invDelivery != "failed" {
+		t.Fatalf("expected WhatsApp share suppressed before opt-in; waCalls=%d invDelivery=%s", waFake.calls, store.invDelivery)
+	}
+
+	// Now enable & opt in WhatsApp and send with a new event ID
+	store.prefs.WhatsAppEnabled = true
+	store.prefs.WhatsAppOptedIn = true
+	shareEv2 := shareEv
+	shareEv2.ID = "ev-share-2"
+	if err := svc.HandleInvoiceShared(context.Background(), shareEv2); err != nil {
+		t.Fatalf("HandleInvoiceShared opted-in error: %v", err)
+	}
+	if waFake.calls != 1 {
+		t.Fatalf("expected 1 WhatsApp send after opt-in, got %d", waFake.calls)
+	}
+	// Replay same event ID -> idempotent skip
+	if err := svc.HandleInvoiceShared(context.Background(), shareEv2); err != nil {
+		t.Fatalf("HandleInvoiceShared replay error: %v", err)
+	}
+	if waFake.calls != 1 {
+		t.Fatalf("expected idempotent skip on replay, got %d calls", waFake.calls)
+	}
+
+	// Transient email error on reminder propagates error for outbox retry
+	custEmail := "rahul@example.com"
+	store.remCtx = &ReminderDispatchContext{
+		ReminderID:      "55555555-5555-5555-5555-555555555555",
+		BusinessName:    "Demo",
+		CustomerID:      "33333333-3333-3333-3333-333333333333",
+		CustomerName:    "Rahul",
+		CustomerEmail:   &custEmail,
+		InvoiceID:       "44444444-4444-4444-4444-444444444444",
+		InvoiceNumber:   "INV-1001",
+		InvoiceStatus:   "sent",
+		BalanceDueMinor: 50000,
+		Currency:        "INR",
+		Channel:         ChannelEmail,
+		CurrentStatus:   "scheduled",
+		Message:         "Please pay",
+	}
+	emailFake.err = &ProviderError{Provider: "resend", Status: 503, Message: "HTTP 503", Permanent: false}
+	err := svc.HandlePaymentReminder(context.Background(), outbox.Event{
+		ID:          "ev-rem-1",
+		BusinessID:  bizID,
+		AggregateID: store.remCtx.ReminderID,
+		EventType:   "payment_reminder.scheduled",
+		Attempts:    1,
+	})
+	if err == nil {
+		t.Fatal("expected transient provider error to bubble up for outbox retry")
+	}
+
+	// Next attempt succeeds -> marks reminder sent
+	emailFake.err = nil
+	if err := svc.HandlePaymentReminder(context.Background(), outbox.Event{
+		ID:          "ev-rem-1",
+		BusinessID:  bizID,
+		AggregateID: store.remCtx.ReminderID,
+		EventType:   "payment_reminder.scheduled",
+		Attempts:    2,
+	}); err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if store.remStatuses[store.remCtx.ReminderID] != "sent" {
+		t.Fatalf("expected reminder status sent, got %q", store.remStatuses[store.remCtx.ReminderID])
+	}
+}
+
+func TestNotificationsHandlerRBACAndValidation(t *testing.T) {
+	t.Parallel()
+
+	bizID := "11111111-1111-1111-1111-111111111111"
+	store := newStubStore(bizID)
+	svc := NewService(store, NewProviderBundle(config.NotificationConfig{}, true))
+	h := NewHandler(svc)
+
+	mountForRole := func(role string) http.Handler {
+		r := chi.NewRouter()
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ctx := authctx.WithAuth(req.Context(), authctx.AuthUser{ID: "99999999-9999-9999-9999-999999999999", Email: "u@example.com"})
+				ctx = authctx.WithTenant(ctx, authctx.TenantContext{BusinessID: bizID, Role: role})
+				next.ServeHTTP(w, req.WithContext(ctx))
+			})
+		})
+		r.Mount("/notifications", h.NotificationRoutes())
+		r.Mount("/notification-preferences", h.PreferenceRoutes())
+		r.Mount("/notification-deliveries", h.DeliveryRoutes())
+		r.Mount("/outbox-events", h.OutboxRoutes())
+		return r
+	}
+
+	staffHandler := mountForRole("staff")
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPatch, "/notification-preferences", `{"emailEnabled":false}`},
+		{http.MethodGet, "/notification-deliveries", ""},
+		{http.MethodGet, "/outbox-events", ""},
+		{http.MethodPost, "/outbox-events/11111111-1111-1111-1111-111111111111/replay", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		rec := httptest.NewRecorder()
+		staffHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("staff %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	ownerHandler := mountForRole("owner")
+	badPref := httptest.NewRecorder()
+	ownerHandler.ServeHTTP(badPref, httptest.NewRequest(http.MethodPatch, "/notification-preferences", bytes.NewBufferString(`{"notificationEmail":"not-an-email"}`)))
+	if badPref.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid notificationEmail = %d, want 422", badPref.Code)
+	}
+
+	badRead := httptest.NewRecorder()
+	ownerHandler.ServeHTTP(badRead, httptest.NewRequest(http.MethodPatch, "/notifications/not-a-uuid", bytes.NewBufferString(`{"isRead":true}`)))
+	if badRead.Code != http.StatusNotFound {
+		t.Fatalf("invalid notification UUID = %d, want 404", badRead.Code)
+	}
+
+	var emptyErr error
+	_ = errors.Is(emptyErr, ErrNotificationNotFound)
+}

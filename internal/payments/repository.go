@@ -912,9 +912,15 @@ func (r *Repository) ProcessScheduledReminder(ctx context.Context, businessID, r
 
 // SyncOverdueInvoices transitions past-due open invoices to overdue and updates unpaid linked orders.
 func (r *Repository) SyncOverdueInvoices(ctx context.Context) (int, error) {
+	count, _, err := r.SyncOverdueInvoicesWithBusinesses(ctx)
+	return count, err
+}
+
+// SyncOverdueInvoicesWithBusinesses transitions past-due open invoices to overdue and returns affected business IDs.
+func (r *Repository) SyncOverdueInvoicesWithBusinesses(ctx context.Context) (int, []string, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin sync overdue invoices tx: %w", err)
+		return 0, nil, fmt.Errorf("begin sync overdue invoices tx: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
@@ -927,7 +933,7 @@ func (r *Repository) SyncOverdueInvoices(ctx context.Context) (int, error) {
 		RETURNING id, business_id, order_id, invoice_number, customer_id, balance_due_minor, currency
 	`)
 	if err != nil {
-		return 0, fmt.Errorf("mark overdue invoices: %w", err)
+		return 0, nil, fmt.Errorf("mark overdue invoices: %w", err)
 	}
 	defer rows.Close()
 
@@ -941,15 +947,21 @@ func (r *Repository) SyncOverdueInvoices(ctx context.Context) (int, error) {
 		currency   string
 	}
 	var updated []overdueRow
+	bizSeen := make(map[string]struct{})
+	var affectedBusinesses []string
 	for rows.Next() {
 		var row overdueRow
 		if err := rows.Scan(&row.id, &row.businessID, &row.orderID, &row.number, &row.customerID, &row.balanceDue, &row.currency); err != nil {
-			return 0, fmt.Errorf("scan overdue invoice: %w", err)
+			return 0, nil, fmt.Errorf("scan overdue invoice: %w", err)
 		}
 		updated = append(updated, row)
+		if _, ok := bizSeen[row.businessID]; !ok {
+			bizSeen[row.businessID] = struct{}{}
+			affectedBusinesses = append(affectedBusinesses, row.businessID)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate overdue invoices: %w", err)
+		return 0, nil, fmt.Errorf("iterate overdue invoices: %w", err)
 	}
 
 	for _, row := range updated {
@@ -959,7 +971,7 @@ func (r *Repository) SyncOverdueInvoices(ctx context.Context) (int, error) {
 				SET payment_status = 'overdue', updated_at = NOW()
 				WHERE id = $1 AND business_id = $2 AND payment_status = 'unpaid'
 			`, *row.orderID, row.businessID); err != nil {
-				return 0, fmt.Errorf("sync overdue order payment status: %w", err)
+				return 0, nil, fmt.Errorf("sync overdue order payment status: %w", err)
 			}
 		}
 		payloadBytes, err := json.Marshal(map[string]any{
@@ -976,14 +988,14 @@ func (r *Repository) SyncOverdueInvoices(ctx context.Context) (int, error) {
 				id, business_id, aggregate_type, aggregate_id, event_type, payload, available_at, created_at
 			) VALUES ($1, $2, 'invoice', $3, 'invoice.overdue', $4, NOW(), NOW())
 		`, uuid.NewString(), row.businessID, row.id, payloadBytes); err != nil {
-			return 0, fmt.Errorf("enqueue invoice.overdue outbox event: %w", err)
+			return 0, nil, fmt.Errorf("enqueue invoice.overdue outbox event: %w", err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit sync overdue invoices: %w", err)
+		return 0, nil, fmt.Errorf("commit sync overdue invoices: %w", err)
 	}
-	return len(updated), nil
+	return len(updated), affectedBusinesses, nil
 }
 
 func ensureActiveCustomerTx(ctx context.Context, tx pgx.Tx, businessID, customerID string) (string, error) {
