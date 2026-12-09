@@ -28,6 +28,8 @@ type SubRouters struct {
 	NotificationPreferences chi.Router
 	NotificationDeliveries  chi.Router
 	OutboxEvents            chi.Router
+	Conversations           chi.Router
+	Assistant               chi.Router
 	AnalyticsInvalidator    AnalyticsInvalidator
 }
 
@@ -106,6 +108,12 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		if h.subRouters.OutboxEvents != nil {
 			b.Mount("/outbox-events", h.subRouters.OutboxEvents)
 		}
+		if h.subRouters.Conversations != nil {
+			b.Mount("/conversations", h.subRouters.Conversations)
+		}
+		if h.subRouters.Assistant != nil {
+			b.Mount("/assistant", h.subRouters.Assistant)
+		}
 	})
 
 	return r
@@ -151,6 +159,12 @@ func (w *statusCaptureWriter) WriteHeader(code int) {
 
 func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+func (w *statusCaptureWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func (h *Handler) invalidateAnalyticsOnMutation(next http.Handler) http.Handler {

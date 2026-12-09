@@ -131,8 +131,12 @@ GET    /businesses/{businessId}/dashboard/customers
 GET    /businesses/{businessId}/conversations
 POST   /businesses/{businessId}/conversations
 GET    /businesses/{businessId}/conversations/{conversationId}
+DELETE /businesses/{businessId}/conversations/{conversationId}
 POST   /businesses/{businessId}/conversations/{conversationId}/messages   # SSE
+PATCH  /businesses/{businessId}/conversations/{conversationId}/messages/{messageId}/feedback
+GET    /businesses/{businessId}/assistant/usage
 POST   /businesses/{businessId}/assistant/actions/{actionId}/confirm
+POST   /businesses/{businessId}/assistant/actions/{actionId}/cancel
 ```
 
 ### Plans and integrations

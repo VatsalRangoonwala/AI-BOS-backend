@@ -2309,6 +2309,296 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/businesses/{businessId}/conversations:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listConversations
+      summary: List AI assistant conversations
+      description: Lists non-archived AI assistant conversations for the authenticated member within the active business.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Conversations retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createConversation
+      summary: Create an AI assistant conversation
+      description: Creates a new tenant- and user-scoped AI assistant conversation.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConversationRequest"
+      responses:
+        "201":
+          description: Conversation created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/conversations/{conversationId}:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ConversationId"
+    get:
+      operationId: getConversation
+      summary: Get an AI assistant conversation
+      description: Retrieves conversation details, persisted messages, tool previews, pending confirmations, and assistant usage.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Conversation retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationDetailResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      operationId: archiveConversation
+      summary: Archive an AI assistant conversation
+      description: Soft-archives the user's conversation within the active business.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Conversation archived.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationArchiveResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/businesses/{businessId}/conversations/{conversationId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: sendAssistantMessage
+      summary: Send a message to the AI assistant (SSE)
+      description: |
+        Persists the user message, checks rate limits and monthly plan quotas,
+        executes the bounded OpenAI tool-calling loop over tenant-scoped services,
+        persists tool calls and write previews, and streams Server-Sent Events
+        (`message.started`, `text.delta`, `tool.started`, `tool.preview`,
+        `confirmation.required`, `tool.completed`, `message.completed`, `error`).
+        Supports `Idempotency-Key` for safe retry replay.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+      responses:
+        "200":
+          description: Server-Sent Events stream for the assistant turn.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE stream where each event `data` field is JSON matching AssistantSSEEvent.
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequestsError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
+  /api/v1/businesses/{businessId}/conversations/{conversationId}/messages/{messageId}/feedback:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ConversationId"
+      - $ref: "#/components/parameters/MessageId"
+    patch:
+      operationId: updateAssistantMessageFeedback
+      summary: Record feedback on an assistant message
+      description: Sets or clears thumbs-up/thumbs-down feedback on an assistant response.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMessageFeedbackRequest"
+      responses:
+        "200":
+          description: Feedback recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/assistant/usage:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getAssistantUsage
+      summary: Get business AI assistant usage and quota
+      description: Returns current billing-period assistant actions, quota limits, tokens, estimated cost, and error counters.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Assistant usage retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantUsageResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/assistant/actions/{actionId}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ActionId"
+    post:
+      operationId: confirmAssistantAction
+      summary: Confirm and execute a prepared assistant write action
+      description: |
+        Re-verifies tenant membership, role permissions, single-use expiry,
+        and underlying entity version snapshots before executing the prepared
+        domain mutation through normal application services.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: Assistant action confirmed and executed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantActionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/businesses/{businessId}/assistant/actions/{actionId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+      - $ref: "#/components/parameters/ActionId"
+    post:
+      operationId: cancelAssistantAction
+      summary: Cancel a pending assistant write action
+      description: Cancels a pending write preview without modifying business records.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Assistant action cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantActionResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -2383,6 +2673,30 @@ components:
       schema:
         type: string
         format: uuid
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      description: Unique ID of the AI assistant conversation.
+      schema:
+        type: string
+        format: uuid
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      description: Unique ID of the assistant message.
+      schema:
+        type: string
+        format: uuid
+    ActionId:
+      name: actionId
+      in: path
+      required: true
+      description: Unique ID of the assistant confirmation action.
+      schema:
+        type: string
+        format: uuid
 
   responses:
     BadRequestError:
@@ -2417,6 +2731,18 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     ValidationError:
       description: Semantic validation failed on one or more request fields.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TooManyRequestsError:
+      description: Rate limit exceeded.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailableError:
+      description: Downstream AI or infrastructure dependency is temporarily unavailable.
       content:
         application/json:
           schema:
@@ -5559,4 +5885,618 @@ components:
                   type:
                     - string
                     - "null"
+
+    AIMessageRole:
+      type: string
+      enum:
+        - user
+        - assistant
+        - system
+        - tool
+
+    AIMessageStatus:
+      type: string
+      enum:
+        - sending
+        - thinking
+        - tool_running
+        - confirmation_required
+        - success
+        - failed
+        - usage_limit_reached
+
+    AIFeedback:
+      type:
+        - string
+        - "null"
+      enum:
+        - up
+        - down
+        - null
+
+    AIActionType:
+      type: string
+      enum:
+        - confirm
+        - edit
+        - cancel
+        - navigate
+        - regenerate
+        - copy
+
+    AIResultType:
+      type: string
+      enum:
+        - invoice
+        - analytics
+        - inventory
+        - customer
+        - payment
+        - order
+
+    AIAction:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - label
+        - type
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        type:
+          $ref: "#/components/schemas/AIActionType"
+        href:
+          type:
+            - string
+            - "null"
+        requiresConfirmation:
+          type: boolean
+        actionId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        status:
+          type:
+            - string
+            - "null"
+        expiresAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    AIResultCardField:
+      type: object
+      additionalProperties: false
+      required:
+        - label
+        - value
+      properties:
+        label:
+          type: string
+        value:
+          oneOf:
+            - type: string
+            - type: number
+
+    AIResultCard:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - summary
+        - fields
+      properties:
+        type:
+          $ref: "#/components/schemas/AIResultType"
+        title:
+          type: string
+        summary:
+          type: string
+        relatedEntityId:
+          type:
+            - string
+            - "null"
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/AIResultCardField"
+
+    AssistantToolCallSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - toolName
+        - mode
+        - authorizationStatus
+        - confirmationStatus
+        - executionStatus
+        - durationMs
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        toolName:
+          type: string
+        mode:
+          type: string
+          enum:
+            - read
+            - write
+        authorizationStatus:
+          type: string
+          enum:
+            - allowed
+            - denied
+            - validation_failed
+        confirmationStatus:
+          type: string
+          enum:
+            - not_required
+            - pending
+            - confirmed
+            - cancelled
+            - expired
+            - failed
+        executionStatus:
+          type: string
+          enum:
+            - pending
+            - completed
+            - previewed
+            - denied
+            - failed
+        durationMs:
+          type: integer
+        errorCode:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+
+    AssistantConfirmationStatus:
+      type: string
+      enum:
+        - pending
+        - confirmed
+        - cancelled
+        - expired
+        - failed
+
+    AssistantConfirmation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - conversationId
+        - messageId
+        - toolName
+        - summary
+        - previewCard
+        - status
+        - expiresAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        toolName:
+          type: string
+        entityType:
+          type:
+            - string
+            - "null"
+        entityId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        expectedVersion:
+          type:
+            - integer
+            - "null"
+        summary:
+          type: string
+        previewCard:
+          $ref: "#/components/schemas/AIResultCard"
+        status:
+          $ref: "#/components/schemas/AssistantConfirmationStatus"
+        expiresAt:
+          type: string
+          format: date-time
+        confirmedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cancelledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        resultEntityType:
+          type:
+            - string
+            - "null"
+        resultEntityId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        resultCard:
+          oneOf:
+            - $ref: "#/components/schemas/AIResultCard"
+            - type: "null"
+        failureReason:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AIMessage:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - conversationId
+        - role
+        - content
+        - status
+        - timestamp
+        - feedback
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/AIMessageRole"
+        content:
+          type: string
+        status:
+          $ref: "#/components/schemas/AIMessageStatus"
+        timestamp:
+          type: string
+          format: date-time
+        model:
+          type:
+            - string
+            - "null"
+        providerRequestId:
+          type:
+            - string
+            - "null"
+        inputTokens:
+          type: integer
+        outputTokens:
+          type: integer
+        estimatedCostMicros:
+          type: integer
+          format: int64
+        latencyMs:
+          type: integer
+        toolCount:
+          type: integer
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/AIAction"
+        resultCard:
+          oneOf:
+            - $ref: "#/components/schemas/AIResultCard"
+            - type: "null"
+        toolCalls:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssistantToolCallSummary"
+        feedback:
+          $ref: "#/components/schemas/AIFeedback"
+        errorCode:
+          type:
+            - string
+            - "null"
+        errorMessage:
+          type:
+            - string
+            - "null"
+
+    AIConversationSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - userId
+        - title
+        - model
+        - createdAt
+        - updatedAt
+        - archivedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        model:
+          type: string
+        lastMessageAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        archivedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    AIConversation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - userId
+        - title
+        - model
+        - messages
+        - confirmations
+        - createdAt
+        - updatedAt
+        - archivedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        model:
+          type: string
+        lastMessageAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/AIMessage"
+        confirmations:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssistantConfirmation"
+        usage:
+          $ref: "#/components/schemas/AssistantUsage"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        archivedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    CreateConversationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          maxLength: 160
+
+    SendMessageRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - content
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        businessDataEnabled:
+          type: boolean
+          default: true
+
+    UpdateMessageFeedbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - feedback
+      properties:
+        feedback:
+          $ref: "#/components/schemas/AIFeedback"
+
+    AssistantUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - businessId
+        - periodKey
+        - periodStart
+        - periodEnd
+        - planKey
+        - actionLimit
+        - actionsUsed
+        - remainingActions
+        - callsCount
+        - inputTokens
+        - outputTokens
+        - estimatedCostMicros
+        - toolCallsCount
+        - errorsCount
+      properties:
+        businessId:
+          type: string
+          format: uuid
+        periodKey:
+          type: string
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        planKey:
+          type: string
+        actionLimit:
+          type: integer
+        actionsUsed:
+          type: integer
+        remainingActions:
+          type: integer
+        callsCount:
+          type: integer
+        inputTokens:
+          type: integer
+          format: int64
+        outputTokens:
+          type: integer
+          format: int64
+        estimatedCostMicros:
+          type: integer
+          format: int64
+        toolCallsCount:
+          type: integer
+        errorsCount:
+          type: integer
+        lastErrorAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    AssistantActionExecutionResult:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      properties:
+        action:
+          $ref: "#/components/schemas/AssistantConfirmation"
+        resultCard:
+          oneOf:
+            - $ref: "#/components/schemas/AIResultCard"
+            - type: "null"
+        entityType:
+          type:
+            - string
+            - "null"
+        entityId:
+          type:
+            - string
+            - "null"
+          format: uuid
+
+    ConversationListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                conversations:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/AIConversationSummary"
+                nextCursor:
+                  type:
+                    - string
+                    - "null"
+
+    ConversationDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/AIConversation"
+
+    ConversationArchiveResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - id
+                - archivedAt
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                archivedAt:
+                  type: string
+                  format: date-time
+
+    MessageDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/AIMessage"
+
+    AssistantUsageResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/AssistantUsage"
+
+    AssistantActionResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/AssistantActionExecutionResult"
 

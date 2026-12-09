@@ -28,6 +28,45 @@ type Config struct {
 	Auth         AuthConfig
 	Analytics    AnalyticsConfig
 	Notification NotificationConfig
+	AI           AIConfig
+}
+
+type AIConfig struct {
+	Provider                string
+	ModelOverride           string
+	GeminiAPIKey            string
+	GeminiBaseURL           string
+	GeminiModel             string
+	OpenAIAPIKey            string
+	OpenAIBaseURL           string
+	OpenAIModel             string
+	RequestTimeout          time.Duration
+	StreamTimeout           time.Duration
+	MaxToolLoops            int
+	ConfirmationTTL         time.Duration
+	MonthlyActionLimit      int
+	ProMonthlyActionLimit   int
+	PremiumMonthlyLimit     int
+	MonthlyCostCapMicros    int64
+	CircuitBreakerThreshold int
+	CircuitBreakerCooldown  time.Duration
+	RateLimitPerMinute      int64
+}
+
+func (c AIConfig) ActiveModel() string {
+	if trimmed := strings.TrimSpace(c.ModelOverride); trimmed != "" {
+		return trimmed
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Provider), "openai") {
+		if trimmed := strings.TrimSpace(c.OpenAIModel); trimmed != "" {
+			return trimmed
+		}
+		return "gpt-4.1-mini"
+	}
+	if trimmed := strings.TrimSpace(c.GeminiModel); trimmed != "" {
+		return trimmed
+	}
+	return "gemini-2.5-flash"
 }
 
 type AnalyticsConfig struct {
@@ -191,6 +230,40 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			WhatsAppBaseURL:       valueOrDefault(lookup, "WHATSAPP_BASE_URL", "https://graph.facebook.com/v21.0"),
 			HTTPTimeout:           parseDuration(lookup, "NOTIFICATION_HTTP_TIMEOUT", "10s", &validationErrors),
 		},
+		AI: func() AIConfig {
+			geminiKey := valueOrDefault(lookup, "GEMINI_API_KEY", "")
+			openAIKey := valueOrDefault(lookup, "OPENAI_API_KEY", "")
+			rawProvider, hasProvider := lookup("AI_PROVIDER")
+			provider := strings.ToLower(strings.TrimSpace(rawProvider))
+			if !hasProvider || provider == "" {
+				if geminiKey == "" && openAIKey != "" {
+					provider = "openai"
+				} else {
+					provider = "gemini"
+				}
+			}
+			return AIConfig{
+				Provider:                provider,
+				ModelOverride:           valueOrDefault(lookup, "AI_MODEL", ""),
+				GeminiAPIKey:            geminiKey,
+				GeminiBaseURL:           strings.TrimRight(valueOrDefault(lookup, "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"), "/"),
+				GeminiModel:             valueOrDefault(lookup, "GEMINI_MODEL", "gemini-2.5-flash"),
+				OpenAIAPIKey:            openAIKey,
+				OpenAIBaseURL:           strings.TrimRight(valueOrDefault(lookup, "OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
+				OpenAIModel:             valueOrDefault(lookup, "OPENAI_MODEL", "gpt-4.1-mini"),
+				RequestTimeout:          parseDuration(lookup, "AI_TIMEOUT", "20s", &validationErrors),
+				StreamTimeout:           parseDuration(lookup, "AI_STREAM_TIMEOUT", "60s", &validationErrors),
+				MaxToolLoops:            int(parseInt32(lookup, "AI_MAX_TOOL_LOOPS", 6, &validationErrors)),
+				ConfirmationTTL:         parseDuration(lookup, "AI_CONFIRMATION_TTL", "15m", &validationErrors),
+				MonthlyActionLimit:      int(parseInt32(lookup, "AI_MONTHLY_ACTION_LIMIT", 25, &validationErrors)),
+				ProMonthlyActionLimit:   int(parseInt32(lookup, "AI_PRO_MONTHLY_ACTION_LIMIT", 200, &validationErrors)),
+				PremiumMonthlyLimit:     int(parseInt32(lookup, "AI_PREMIUM_MONTHLY_ACTION_LIMIT", 1000, &validationErrors)),
+				MonthlyCostCapMicros:    parseInt64(lookup, "AI_MONTHLY_COST_CAP_MICROS", 0, &validationErrors),
+				CircuitBreakerThreshold: int(parseInt32(lookup, "AI_CIRCUIT_BREAKER_THRESHOLD", 5, &validationErrors)),
+				CircuitBreakerCooldown:  parseDuration(lookup, "AI_CIRCUIT_BREAKER_COOLDOWN", "60s", &validationErrors),
+				RateLimitPerMinute:      parseInt64(lookup, "AI_RATE_LIMIT_PER_MINUTE", 20, &validationErrors),
+			}
+		}(),
 	}
 
 	validate(&cfg, &validationErrors)
@@ -336,6 +409,39 @@ func validate(cfg *Config, validationErrors *[]error) {
 	}
 	validateHTTPURL("RESEND_BASE_URL", cfg.Notification.ResendBaseURL, cfg.App.Environment, validationErrors)
 	validateHTTPURL("WHATSAPP_BASE_URL", cfg.Notification.WhatsAppBaseURL, cfg.App.Environment, validationErrors)
+	if cfg.AI.Provider != "gemini" && cfg.AI.Provider != "openai" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_PROVIDER must be one of gemini, openai"))
+	}
+	validateHTTPURL("GEMINI_BASE_URL", cfg.AI.GeminiBaseURL, cfg.App.Environment, validationErrors)
+	validateHTTPURL("OPENAI_BASE_URL", cfg.AI.OpenAIBaseURL, cfg.App.Environment, validationErrors)
+	if strings.TrimSpace(cfg.AI.GeminiModel) == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("GEMINI_MODEL must not be empty"))
+	}
+	if strings.TrimSpace(cfg.AI.OpenAIModel) == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("OPENAI_MODEL must not be empty"))
+	}
+	positiveDuration("AI_TIMEOUT", cfg.AI.RequestTimeout, validationErrors)
+	positiveDuration("AI_STREAM_TIMEOUT", cfg.AI.StreamTimeout, validationErrors)
+	positiveDuration("AI_CONFIRMATION_TTL", cfg.AI.ConfirmationTTL, validationErrors)
+	positiveDuration("AI_CIRCUIT_BREAKER_COOLDOWN", cfg.AI.CircuitBreakerCooldown, validationErrors)
+	if cfg.AI.MaxToolLoops <= 0 || cfg.AI.MaxToolLoops > 20 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_MAX_TOOL_LOOPS must be between 1 and 20"))
+	}
+	if cfg.AI.MonthlyActionLimit < 0 || cfg.AI.ProMonthlyActionLimit < 0 || cfg.AI.PremiumMonthlyLimit < 0 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI monthly action limits must not be negative"))
+	}
+	if cfg.AI.MonthlyCostCapMicros < 0 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_MONTHLY_COST_CAP_MICROS must not be negative"))
+	}
+	if cfg.AI.CircuitBreakerThreshold <= 0 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_CIRCUIT_BREAKER_THRESHOLD must be greater than zero"))
+	}
+	if cfg.AI.RateLimitPerMinute <= 0 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_RATE_LIMIT_PER_MINUTE must be greater than zero"))
+	}
+	if cfg.AI.RequestTimeout > cfg.AI.StreamTimeout {
+		*validationErrors = append(*validationErrors, fmt.Errorf("AI_TIMEOUT must not exceed AI_STREAM_TIMEOUT"))
+	}
 	if cfg.Notification.ResendAPIKey != "" && strings.TrimSpace(cfg.Notification.EmailFrom) == "" {
 		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must not be empty when RESEND_API_KEY is set"))
 	}

@@ -170,6 +170,32 @@ func (r *Repository) GetProductByID(ctx context.Context, businessID, productID s
 	return &p, nil
 }
 
+func (r *Repository) GetInventoryBalance(ctx context.Context, businessID, productID string) (*InventoryBalance, error) {
+	query := `
+		SELECT p.business_id, p.id, ib.location_id, COALESCE(ib.on_hand, 0), COALESCE(ib.reserved, 0), COALESCE(ib.version, 1), COALESCE(ib.updated_at, p.updated_at)
+		FROM products p
+		LEFT JOIN inventory_balances ib ON ib.product_id = p.id AND ib.business_id = p.business_id
+		WHERE p.id = $1 AND p.business_id = $2 AND p.archived_at IS NULL
+	`
+	var bal InventoryBalance
+	err := r.pool.QueryRow(ctx, query, productID, businessID).Scan(
+		&bal.BusinessID,
+		&bal.ProductID,
+		&bal.LocationID,
+		&bal.OnHand,
+		&bal.Reserved,
+		&bal.Version,
+		&bal.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProductNotFound
+		}
+		return nil, fmt.Errorf("get inventory balance: %w", err)
+	}
+	return &bal, nil
+}
+
 func (r *Repository) UpdateProduct(ctx context.Context, businessID, productID string, input UpdateProductInput) (*Product, error) {
 	existing, err := r.GetProductByID(ctx, businessID, productID)
 	if err != nil {

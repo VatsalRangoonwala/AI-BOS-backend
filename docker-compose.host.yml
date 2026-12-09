@@ -1,0 +1,15 @@
+# Optional compose override for hosts where Docker bridge containers lack direct external internet egress.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.host.yml up -d
+services:
+  api:
+    network_mode: host
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-aibos}:${POSTGRES_PASSWORD:-aibos_local}@localhost:${POSTGRES_PORT:-5433}/${POSTGRES_DB:-aibos}?sslmode=disable
+      REDIS_URL: redis://localhost:${REDIS_PORT:-6380}/0
+
+  worker:
+    network_mode: host
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-aibos}:${POSTGRES_PASSWORD:-aibos_local}@localhost:${POSTGRES_PORT:-5433}/${POSTGRES_DB:-aibos}?sslmode=disable
+      REDIS_URL: redis://localhost:${REDIS_PORT:-6380}/0

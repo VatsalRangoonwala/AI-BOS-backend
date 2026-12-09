@@ -53,9 +53,9 @@ Start with approved templates for invoice sharing and payment reminders. Store r
 
 Create checkout/subscription records before redirecting the user. Verify webhook signatures over the raw body, deduplicate external event IDs, handle out-of-order events, and make webhook processing transactional. Reconcile periodically because a webhook can be delayed or lost. Never mark a subscription active from an unverified browser callback.
 
-## OpenAI
+## AI providers (Gemini & OpenAI)
 
-Keep provider calls behind an interface with timeout, retry, model/config version, request ID, usage, and error metrics. API keys live only in server secrets. See [AI assistant design](06-ai-assistant.md) for tool authorization and confirmation.
+Keep provider calls behind an interface (`ModelClient`) selectable via `AI_PROVIDER=gemini|openai` (defaulting to Gemini) with timeout, retry, model/config version, request ID, usage, and error metrics. API keys live only in server secrets. See [AI assistant design](06-ai-assistant.md) for tool authorization and confirmation.
 
 ## Notification preferences & delivery tracking
 

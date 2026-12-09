@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/analytics"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/assistant"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/businesses"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
@@ -111,6 +112,24 @@ func run(bootstrapLogger *slog.Logger) error {
 
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
+
+	assistantRepo := assistant.NewRepository(database.RawPool())
+	assistantService := assistant.NewService(assistantRepo, assistant.DomainDependencies{
+		Businesses:    bizService,
+		Customers:     customerService,
+		Catalog:       catalogService,
+		Orders:        orderService,
+		Invoices:      invoiceService,
+		Payments:      paymentService,
+		Analytics:     analyticsService,
+		Notifications: notifService,
+	}, cfg.AI, isLocalOrTest, cache.RawClient(), assistant.ServiceOptions{
+		RateLimiter:          rateLimiter,
+		AnalyticsInvalidator: analyticsCache,
+		Logger:               logger,
+	})
+	assistantHandler := assistant.NewHandler(assistantService)
+
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
 		Customers:               customerHandler.Routes(),
 		Products:                catalogHandler.ProductRoutes(),
@@ -124,6 +143,8 @@ func run(bootstrapLogger *slog.Logger) error {
 		NotificationPreferences: notifHandler.PreferenceRoutes(),
 		NotificationDeliveries:  notifHandler.DeliveryRoutes(),
 		OutboxEvents:            notifHandler.OutboxRoutes(),
+		Conversations:           assistantHandler.ConversationRoutes(),
+		Assistant:               assistantHandler.AssistantRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -151,6 +172,7 @@ func run(bootstrapLogger *slog.Logger) error {
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
 		IdleTimeout:       cfg.HTTP.IdleTimeout,
 		RequestTimeout:    cfg.HTTP.RequestTimeout,
+		StreamTimeout:     cfg.AI.StreamTimeout,
 		ShutdownTimeout:   cfg.HTTP.ShutdownTimeout,
 		MaxBodyBytes:      cfg.HTTP.MaxBodyBytes,
 		Production:        cfg.App.Environment == config.EnvironmentProduction,

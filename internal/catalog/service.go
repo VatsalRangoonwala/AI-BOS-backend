@@ -177,6 +177,10 @@ func (s *Service) ListInventory(ctx context.Context, businessID string, query Li
 	return s.repo.ListInventory(ctx, businessID, query)
 }
 
+func (s *Service) GetInventoryBalance(ctx context.Context, businessID, productID string) (*InventoryBalance, error) {
+	return s.repo.GetInventoryBalance(ctx, businessID, productID)
+}
+
 func (s *Service) RecordStockAdjustment(ctx context.Context, businessID, userID string, input StockAdjustmentInput, meta RequestMeta) (*StockMovement, error) {
 	if input.ProductID == "" {
 		return nil, errors.New("productId is required")

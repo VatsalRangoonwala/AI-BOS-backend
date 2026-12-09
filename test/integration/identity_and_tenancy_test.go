@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/analytics"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/assistant"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/businesses"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/catalog"
@@ -101,6 +102,37 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 
 	bizRepo := businesses.NewRepository(database.RawPool())
 	bizService := businesses.NewService(bizRepo, auditRepo)
+
+	assistantRepo := assistant.NewRepository(database.RawPool())
+	assistantService := assistant.NewService(assistantRepo, assistant.DomainDependencies{
+		Businesses:    bizService,
+		Customers:     customerService,
+		Catalog:       catalogService,
+		Orders:        orderService,
+		Invoices:      invoiceService,
+		Payments:      paymentService,
+		Analytics:     analyticsService,
+		Notifications: notifService,
+	}, config.AIConfig{
+		Provider:                "gemini",
+		GeminiModel:             "gemini-2.5-flash",
+		OpenAIModel:             "gpt-4.1-mini",
+		RequestTimeout:          5 * time.Second,
+		StreamTimeout:           30 * time.Second,
+		MaxToolLoops:            6,
+		ConfirmationTTL:         15 * time.Minute,
+		MonthlyActionLimit:      25,
+		ProMonthlyActionLimit:   200,
+		PremiumMonthlyLimit:     1000,
+		CircuitBreakerThreshold: 5,
+		CircuitBreakerCooldown:  60 * time.Second,
+		RateLimitPerMinute:      20,
+	}, true, cache.RawClient(), assistant.ServiceOptions{
+		RateLimiter:          rateLimiter,
+		AnalyticsInvalidator: analyticsCache,
+	})
+	assistantHandler := assistant.NewHandler(assistantService)
+
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
 		Customers:               customerHandler.Routes(),
 		Products:                catalogHandler.ProductRoutes(),
@@ -114,6 +146,8 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		NotificationPreferences: notifHandler.PreferenceRoutes(),
 		NotificationDeliveries:  notifHandler.DeliveryRoutes(),
 		OutboxEvents:            notifHandler.OutboxRoutes(),
+		Conversations:           assistantHandler.ConversationRoutes(),
+		Assistant:               assistantHandler.AssistantRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -136,6 +170,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		WriteTimeout:      2 * time.Second,
 		IdleTimeout:       time.Second,
 		RequestTimeout:    10 * time.Second,
+		StreamTimeout:     30 * time.Second,
 		ShutdownTimeout:   time.Second,
 		MaxBodyBytes:      1024 * 1024,
 		Production:        false,

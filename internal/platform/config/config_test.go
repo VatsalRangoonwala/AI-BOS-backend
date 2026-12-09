@@ -151,6 +151,61 @@ func TestLoadFromValidatesAnalyticsAndNotificationSettings(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesAISettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":                 "local",
+		"OPENAI_API_KEY":          "sk-test-secret",
+		"OPENAI_MODEL":            "gpt-4.1-mini",
+		"AI_TIMEOUT":              "25s",
+		"AI_STREAM_TIMEOUT":       "90s",
+		"AI_MONTHLY_ACTION_LIMIT": "50",
+		"AI_MAX_TOOL_LOOPS":       "8",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() error = %v", err)
+	}
+	if cfg.AI.Provider != "openai" || cfg.AI.ActiveModel() != "gpt-4.1-mini" || cfg.AI.StreamTimeout != 90*time.Second || cfg.AI.MonthlyActionLimit != 50 || cfg.AI.MaxToolLoops != 8 {
+		t.Fatalf("unexpected AI config: %+v", cfg.AI)
+	}
+
+	gemCfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":        "local",
+		"GEMINI_API_KEY": "AIza-local-test",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() gemini error = %v", err)
+	}
+	if gemCfg.AI.Provider != "gemini" || gemCfg.AI.ActiveModel() != "gemini-2.5-flash" {
+		t.Fatalf("unexpected Gemini defaults: %+v", gemCfg.AI)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":           "production",
+		"DATABASE_URL":      "postgres://aibos:secret@db.example.com:5432/aibos?sslmode=verify-full",
+		"REDIS_URL":         "rediss://:secret@redis.example.com:6379/0",
+		"FRONTEND_ORIGINS":  "https://app.example.com",
+		"JWT_SECRET":        "a-secure-production-jwt-secret-key-32-chars-long",
+		"AI_PROVIDER":       "invalid",
+		"GEMINI_API_KEY":    "AIza-do-not-print",
+		"GEMINI_BASE_URL":   "http://generativelanguage.googleapis.com/v1beta",
+		"OPENAI_API_KEY":    "sk-do-not-print",
+		"OPENAI_BASE_URL":   "http://api.openai.com/v1",
+		"AI_TIMEOUT":        "70s",
+		"AI_STREAM_TIMEOUT": "30s",
+		"AI_MAX_TOOL_LOOPS": "0",
+	}))
+	if err == nil || strings.Contains(err.Error(), "sk-do-not-print") || strings.Contains(err.Error(), "AIza-do-not-print") {
+		t.Fatalf("expected AI validation error without secret leak, got %v", err)
+	}
+	for _, want := range []string{"AI_PROVIDER", "GEMINI_BASE_URL", "OPENAI_BASE_URL", "AI_TIMEOUT", "AI_MAX_TOOL_LOOPS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

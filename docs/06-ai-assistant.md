@@ -2,7 +2,7 @@
 
 The assistant is an orchestration layer over normal AI-BOS application services. It is not a second business-logic implementation and it never receives direct database access.
 
-The implementation follows the official OpenAI function-calling flow: send a model request with JSON-schema tools, receive one or more tool calls, execute each call in application code, send tool outputs back using the call identifier, and then produce the final response. See [OpenAI Docs: Function calling](https://developers.openai.com/api/docs/guides/function-calling).
+The implementation supports both **Google Gemini** (`streamGenerateContent?alt=sse`, default via `AI_PROVIDER=gemini`) and **OpenAI** (`POST /responses`, via `AI_PROVIDER=openai`) behind a single `ModelClient` interface, following standard function-calling flow: send a model request with JSON-schema tools, receive one or more tool calls (preserving Gemini `thoughtSignature` across turns), execute each call in application code, send tool outputs back, and produce the final response. See [OpenAI Docs: Function calling](https://developers.openai.com/api/docs/guides/function-calling) and [Gemini API: Function calling](https://ai.google.dev/gemini-api/docs/function-calling).
 
 ## Components
 
@@ -43,7 +43,7 @@ The model may prepare an action, but the server owns final validation, pricing, 
 1. Authenticate the request and resolve business membership.
 2. Load conversation state and apply plan quota.
 3. Build tools appropriate to the role and current business.
-4. Call the OpenAI Responses API with bounded context and timeout.
+4. Call the configured AI provider (Gemini `streamGenerateContent` or OpenAI Responses API) with bounded context and timeout.
 5. For each function call, parse strict JSON arguments and reject unknown fields.
 6. Execute read tools or create a write preview; persist the tool call and result.
 7. For a write preview, emit `confirmation.required` with a human-readable summary and expiring action ID.
@@ -57,7 +57,7 @@ Confirmation is mandatory for issuing/voiding an invoice, changing stock, record
 
 ## Streaming and failure behavior
 
-Use SSE events: `message.started`, `text.delta`, `tool.started`, `tool.preview`, `confirmation.required`, `tool.completed`, `message.completed`, and `error`. Persist enough state to recover after a browser disconnect. If OpenAI times out or fails, show a retry-safe error and keep the conversation usable; do not duplicate a confirmed write on retry.
+Use SSE events: `message.started`, `text.delta`, `tool.started`, `tool.preview`, `confirmation.required`, `tool.completed`, `message.completed`, and `error`. Persist enough state to recover after a browser disconnect. If the AI provider times out or fails, show a retry-safe error and keep the conversation usable; do not duplicate a confirmed write on retry.
 
 ## Context and privacy
 

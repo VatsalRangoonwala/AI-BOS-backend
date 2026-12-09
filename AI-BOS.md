@@ -87,8 +87,8 @@ The platform will NOT initially support:
 
 #### AI
 
+* Gemini API (Default)
 * OpenAI API
-* Gemini API (Future)
 
 #### Infrastructure
 
@@ -535,7 +535,7 @@ Razorpay
 
 ### AI
 
-OpenAI API
+Gemini API / OpenAI API
 
 ### Messaging
 

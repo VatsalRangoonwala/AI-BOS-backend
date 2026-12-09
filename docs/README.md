@@ -19,7 +19,8 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF file metadata, share tracking) |
 | Payments & Reminders | Implemented (Manual payments, multi-invoice allocations, `Idempotency-Key`, `If-Match`, server-updated invoice/order payment status, live customer ledger, overdue sync, scheduled/immediate payment reminders) |
 | Analytics & Notifications | Implemented (Dashboard summary, sales/inventory/customer analytics with Redis versioned caching, low-stock/order/payment/overdue/invite notifications, preferences & WhatsApp opt-in, Resend/WhatsApp Cloud provider adapters, masked delivery logs, outbox dead-letter visibility & replay) |
-| AI assistant | Next in Phase 4B |
+| AI assistant | Implemented (Conversations & SSE streaming, dual provider support behind `AI_PROVIDER=gemini|openai` defaulting to Gemini with OpenAI Responses + deterministic local fallback, 7 read tools, 5 write tools with expiring single-use confirmations & version checks, quotas/telemetry/circuit breaker, RBAC & prompt-injection safeguards, evaluation suite) |
+| Plans & Razorpay | Next in Week 14 |
 | Operations | Containerized & healthy |
 
 ## Reading order
@@ -104,6 +105,12 @@ The committed `.env.example` contains local-only values. The application does no
 | `EMAIL_FROM` | Sender address for Resend email delivery | `AI-BOS <noreply@aibos.local>` |
 | `RESEND_API_KEY`, `RESEND_BASE_URL` | Resend email API key (local uses noop when unset) and endpoint | None / `https://api.resend.com` |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BASE_URL` | WhatsApp Cloud API credentials and endpoint | None / `https://graph.facebook.com/v21.0` |
+| `AI_PROVIDER`, `AI_MODEL` | Active AI provider (`gemini` or `openai`; defaults to `gemini`, or `openai` if only `OPENAI_API_KEY` is set) and optional model override | `gemini` / None |
+| `GEMINI_API_KEY`, `GEMINI_BASE_URL`, `GEMINI_MODEL` | Gemini REST API key (`x-goog-api-key`), endpoint, and pinned Gemini model | None / `https://generativelanguage.googleapis.com/v1beta` / `gemini-2.5-flash` |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | OpenAI Responses API key (local uses deterministic tool-calling stub when active provider key is unset), endpoint, and pinned model | None / `https://api.openai.com/v1` / `gpt-4.1-mini` |
+| `AI_TIMEOUT`, `AI_STREAM_TIMEOUT`, `AI_MAX_TOOL_LOOPS`, `AI_CONFIRMATION_TTL` | Per-call model timeout, SSE stream budget, loop cap, and confirmation expiry | `20s`, `60s`, `6`, `15m` |
+| `AI_MONTHLY_ACTION_LIMIT`, `AI_MONTHLY_COST_CAP_MICROS`, `AI_RATE_LIMIT_PER_MINUTE` | Default monthly assistant action quota, optional cost cap, and per-user burst limit | `25`, `0`, `20` |
+| `AI_CIRCUIT_BREAKER_THRESHOLD`, `AI_CIRCUIT_BREAKER_COOLDOWN` | Consecutive provider failure threshold and open-circuit cooldown | `5`, `60s` |
 
 `APP_ENV` is always required. `DATABASE_URL`, `REDIS_URL`, and `FRONTEND_ORIGINS` receive defaults only when it is explicitly `local`; they are required in every other environment. Production also requires PostgreSQL TLS, a `rediss://` Redis URL, and HTTPS frontend origins. Wildcard CORS origins are rejected. Connection URLs may contain credentials and must never be printed or committed.
 

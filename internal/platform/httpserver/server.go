@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
@@ -22,6 +23,7 @@ type Config struct {
 	WriteTimeout      time.Duration
 	IdleTimeout       time.Duration
 	RequestTimeout    time.Duration
+	StreamTimeout     time.Duration
 	ShutdownTimeout   time.Duration
 	MaxBodyBytes      int64
 	Production        bool
@@ -57,7 +59,7 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 	router.Use(accessLogMiddleware(logger, hooks.Metrics))
 	router.Use(recoveryMiddleware(logger))
 	router.Use(tracingMiddleware(hooks.Tracer))
-	router.Use(chimiddleware.Timeout(cfg.RequestTimeout))
+	router.Use(routeTimeoutMiddleware(cfg.RequestTimeout, cfg.StreamTimeout))
 
 	router.Get("/healthz", healthHandler)
 	router.Get("/readyz", readinessHandler(dependencies, hooks.Metrics, logger))
@@ -97,6 +99,25 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		},
 		shutdownTimeout: cfg.ShutdownTimeout,
+	}
+}
+
+func routeTimeoutMiddleware(requestTimeout, streamTimeout time.Duration) func(http.Handler) http.Handler {
+	stdTimeout := chimiddleware.Timeout(requestTimeout)
+	if streamTimeout <= 0 {
+		streamTimeout = requestTimeout
+	}
+	return func(next http.Handler) http.Handler {
+		stdWrapped := stdTimeout(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/businesses/") && strings.HasSuffix(r.URL.Path, "/messages") {
+				ctx, cancel := context.WithTimeout(r.Context(), streamTimeout)
+				defer cancel()
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			stdWrapped.ServeHTTP(w, r)
+		})
 	}
 }
 
