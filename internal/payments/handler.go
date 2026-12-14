@@ -331,6 +331,9 @@ func respondServiceError(w http.ResponseWriter, r *http.Request, err error, fall
 		httpserver.RespondError(w, r, http.StatusUnprocessableEntity, "validation_failed", valErr.Message, nil, valErr.FieldErrors)
 		return
 	}
+	if httpserver.RespondIfCodedError(w, r, err) {
+		return
+	}
 
 	switch {
 	case errors.Is(err, ErrInvalidQueryParameter), errors.Is(err, ErrInvalidIdempotencyKey), errors.Is(err, ErrInvalidIfMatch):

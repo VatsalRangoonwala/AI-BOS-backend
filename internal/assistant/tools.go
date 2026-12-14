@@ -20,6 +20,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/notifications"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/orders"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/payments"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 	"github.com/google/uuid"
 )
 
@@ -1932,6 +1933,10 @@ func formatIntWithCommas(n int64) string {
 }
 
 func mapDomainServiceError(err error) error {
+	var limitErr *subscriptions.PlanLimitError
+	if errors.As(err, &limitErr) {
+		return &DomainError{HTTPStatus: limitErr.HTTPStatus, Code: limitErr.Code, Message: limitErr.Message, Err: err}
+	}
 	switch {
 	case errors.Is(err, invoices.ErrVersionConflict),
 		errors.Is(err, orders.ErrVersionConflict),

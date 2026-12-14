@@ -8,6 +8,10 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 )
 
+type TeamEntitlementChecker interface {
+	CheckTeamInviteAllowed(ctx context.Context, businessID string) error
+}
+
 type RequestMeta struct {
 	IPAddress string
 	UserAgent string
@@ -25,14 +29,20 @@ type CreateBusinessInput struct {
 }
 
 type Service struct {
-	repo        *Repository
-	auditLogger audit.Logger
+	repo         *Repository
+	auditLogger  audit.Logger
+	entitlements TeamEntitlementChecker
 }
 
-func NewService(repo *Repository, auditLogger audit.Logger) *Service {
+func NewService(repo *Repository, auditLogger audit.Logger, entitlements ...TeamEntitlementChecker) *Service {
+	var ent TeamEntitlementChecker
+	if len(entitlements) > 0 {
+		ent = entitlements[0]
+	}
 	return &Service{
-		repo:        repo,
-		auditLogger: auditLogger,
+		repo:         repo,
+		auditLogger:  auditLogger,
+		entitlements: ent,
 	}
 }
 
@@ -117,6 +127,11 @@ func (s *Service) InviteMember(ctx context.Context, businessID string, callerUse
 	}
 	if role != "owner" && role != "staff" && role != "admin" {
 		return nil, errors.New("invalid role; must be owner, staff, or admin")
+	}
+	if s.entitlements != nil {
+		if err := s.entitlements.CheckTeamInviteAllowed(ctx, businessID); err != nil {
+			return nil, err
+		}
 	}
 
 	member, err := s.repo.InviteMember(ctx, businessID, callerUserID, email, role)

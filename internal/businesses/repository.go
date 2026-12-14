@@ -85,6 +85,17 @@ func (r *Repository) CreateBusinessWithMember(ctx context.Context, biz *Business
 		return fmt.Errorf("insert owner membership: %w", err)
 	}
 
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO subscriptions (
+			id, business_id, plan_id, plan_key, provider, status, total_count, paid_count, current_period_start, created_at, updated_at
+		)
+		SELECT gen_random_uuid(), $1, p.id, p.plan_key, 'internal', 'active', 0, 0, $2, $2, $2
+		FROM plans p
+		WHERE p.plan_key = 'free'
+	`, biz.ID, now); err != nil {
+		return fmt.Errorf("seed free subscription: %w", err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit business transaction: %w", err)
 	}

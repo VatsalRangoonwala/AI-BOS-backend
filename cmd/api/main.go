@@ -26,7 +26,21 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 )
+
+type assistantQuotaAdapter struct {
+	sub *subscriptions.Service
+}
+
+func (a assistantQuotaAdapter) ResolveQuota(ctx context.Context, businessID string) assistant.PlanQuota {
+	planKey, limit, capMicros := a.sub.ResolveAIQuota(ctx, businessID)
+	return assistant.PlanQuota{
+		PlanKey:       planKey,
+		ActionLimit:   limit,
+		CostCapMicros: capMicros,
+	}
+}
 
 func main() {
 	logger := logging.New(os.Stdout, "info")
@@ -78,6 +92,13 @@ func run(bootstrapLogger *slog.Logger) error {
 
 	auditRepo := audit.NewRepository(database.RawPool())
 	rateLimiter := ratelimit.New(cache.RawClient())
+	isLocalOrTest := cfg.App.Environment == config.EnvironmentLocal || cfg.App.Environment == config.EnvironmentTest
+
+	subRepo := subscriptions.NewRepository(database.RawPool())
+	subService := subscriptions.NewService(subRepo, cfg.Razorpay, cfg.AI, isLocalOrTest, subscriptions.ServiceOptions{
+		Logger: logger,
+	})
+	subHandler := subscriptions.NewHandler(subService)
 
 	customerRepo := customers.NewRepository(database.RawPool())
 	customerService := customers.NewService(customerRepo, auditRepo)
@@ -91,11 +112,11 @@ func run(bootstrapLogger *slog.Logger) error {
 	orderService := orders.NewService(orderRepo)
 	orderHandler := orders.NewHandler(orderService)
 
-	invoiceRepo := invoices.NewRepository(database.RawPool())
+	invoiceRepo := invoices.NewRepository(database.RawPool(), subService)
 	invoiceService := invoices.NewService(invoiceRepo)
 	invoiceHandler := invoices.NewHandler(invoiceService)
 
-	paymentRepo := payments.NewRepository(database.RawPool())
+	paymentRepo := payments.NewRepository(database.RawPool(), subService)
 	paymentService := payments.NewService(paymentRepo)
 	paymentHandler := payments.NewHandler(paymentService)
 
@@ -104,14 +125,13 @@ func run(bootstrapLogger *slog.Logger) error {
 	analyticsService := analytics.NewService(analyticsRepo, analyticsCache)
 	analyticsHandler := analytics.NewHandler(analyticsService)
 
-	isLocalOrTest := cfg.App.Environment == config.EnvironmentLocal || cfg.App.Environment == config.EnvironmentTest
 	notifRepo := notifications.NewRepository(database.RawPool())
 	notifProviders := notifications.NewProviderBundle(cfg.Notification, isLocalOrTest)
-	notifService := notifications.NewService(notifRepo, notifProviders)
+	notifService := notifications.NewService(notifRepo, notifProviders, subService)
 	notifHandler := notifications.NewHandler(notifService)
 
 	bizRepo := businesses.NewRepository(database.RawPool())
-	bizService := businesses.NewService(bizRepo, auditRepo)
+	bizService := businesses.NewService(bizRepo, auditRepo, subService)
 
 	assistantRepo := assistant.NewRepository(database.RawPool())
 	assistantService := assistant.NewService(assistantRepo, assistant.DomainDependencies{
@@ -124,6 +144,7 @@ func run(bootstrapLogger *slog.Logger) error {
 		Analytics:     analyticsService,
 		Notifications: notifService,
 	}, cfg.AI, isLocalOrTest, cache.RawClient(), assistant.ServiceOptions{
+		QuotaResolver:        assistantQuotaAdapter{sub: subService},
 		RateLimiter:          rateLimiter,
 		AnalyticsInvalidator: analyticsCache,
 		Logger:               logger,
@@ -145,6 +166,7 @@ func run(bootstrapLogger *slog.Logger) error {
 		OutboxEvents:            notifHandler.OutboxRoutes(),
 		Conversations:           assistantHandler.ConversationRoutes(),
 		Assistant:               assistantHandler.AssistantRoutes(),
+		Subscription:            subHandler.TenantRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -182,6 +204,8 @@ func run(bootstrapLogger *slog.Logger) error {
 		Redis:      cache,
 		Identity:   identityHandler.Routes(cfg.Auth.JWTSecret),
 		Businesses: bizHandler.Routes(cfg.Auth.JWTSecret),
+		Plans:      subHandler.PublicPlanRoutes(),
+		Webhooks:   subHandler.WebhookRoutes(),
 		Me:         http.HandlerFunc(identityHandler.GetMe),
 	}, observability.NoopHooks())
 

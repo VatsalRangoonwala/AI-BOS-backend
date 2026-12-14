@@ -29,6 +29,18 @@ type Config struct {
 	Analytics    AnalyticsConfig
 	Notification NotificationConfig
 	AI           AIConfig
+	Razorpay     RazorpayConfig
+}
+
+type RazorpayConfig struct {
+	KeyID             string
+	KeySecret         string
+	WebhookSecret     string
+	BaseURL           string
+	HTTPTimeout       time.Duration
+	ReconcileInterval time.Duration
+	ProPlanID         string
+	PremiumPlanID     string
 }
 
 type AIConfig struct {
@@ -264,6 +276,16 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 				RateLimitPerMinute:      parseInt64(lookup, "AI_RATE_LIMIT_PER_MINUTE", 20, &validationErrors),
 			}
 		}(),
+		Razorpay: RazorpayConfig{
+			KeyID:             valueOrDefault(lookup, "RAZORPAY_KEY_ID", ""),
+			KeySecret:         valueOrDefault(lookup, "RAZORPAY_KEY_SECRET", ""),
+			WebhookSecret:     valueOrDefault(lookup, "RAZORPAY_WEBHOOK_SECRET", ""),
+			BaseURL:           strings.TrimRight(valueOrDefault(lookup, "RAZORPAY_BASE_URL", "https://api.razorpay.com/v1"), "/"),
+			HTTPTimeout:       parseDuration(lookup, "RAZORPAY_HTTP_TIMEOUT", "10s", &validationErrors),
+			ReconcileInterval: parseDuration(lookup, "SUBSCRIPTION_RECONCILE_INTERVAL", "5m", &validationErrors),
+			ProPlanID:         valueOrDefault(lookup, "RAZORPAY_PRO_PLAN_ID", ""),
+			PremiumPlanID:     valueOrDefault(lookup, "RAZORPAY_PREMIUM_PLAN_ID", ""),
+		},
 	}
 
 	validate(&cfg, &validationErrors)
@@ -447,6 +469,12 @@ func validate(cfg *Config, validationErrors *[]error) {
 	}
 	if (cfg.Notification.WhatsAppAccessToken != "") != (cfg.Notification.WhatsAppPhoneNumberID != "") {
 		*validationErrors = append(*validationErrors, fmt.Errorf("WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured together"))
+	}
+	validateHTTPURL("RAZORPAY_BASE_URL", cfg.Razorpay.BaseURL, cfg.App.Environment, validationErrors)
+	positiveDuration("RAZORPAY_HTTP_TIMEOUT", cfg.Razorpay.HTTPTimeout, validationErrors)
+	positiveDuration("SUBSCRIPTION_RECONCILE_INTERVAL", cfg.Razorpay.ReconcileInterval, validationErrors)
+	if (cfg.Razorpay.KeyID != "") != (cfg.Razorpay.KeySecret != "") {
+		*validationErrors = append(*validationErrors, fmt.Errorf("RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured together"))
 	}
 
 	if cfg.HTTP.MaxBodyBytes <= 0 {

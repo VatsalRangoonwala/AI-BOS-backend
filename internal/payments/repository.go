@@ -21,12 +21,21 @@ import (
 
 const idempotencyTTL = 24 * time.Hour
 
-type Repository struct {
-	pool *pgxpool.Pool
+type EntitlementChecker interface {
+	ConsumeWhatsAppQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{pool: pool}
+type Repository struct {
+	pool         *pgxpool.Pool
+	entitlements EntitlementChecker
+}
+
+func NewRepository(pool *pgxpool.Pool, entitlements ...EntitlementChecker) *Repository {
+	var ent EntitlementChecker
+	if len(entitlements) > 0 {
+		ent = entitlements[0]
+	}
+	return &Repository{pool: pool, entitlements: ent}
 }
 
 type lockedInvoice struct {
@@ -561,6 +570,12 @@ func (r *Repository) CreateReminder(
 
 	if invStatus == "draft" || invStatus == "cancelled" || invStatus == "paid" || balanceDueMinor <= 0 {
 		return nil, ErrInvalidInvoiceState
+	}
+
+	if input.Channel == ChannelWhatsApp && r.entitlements != nil {
+		if err := r.entitlements.ConsumeWhatsAppQuotaTx(ctx, tx, businessID); err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now().UTC()

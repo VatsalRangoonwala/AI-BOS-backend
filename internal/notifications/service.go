@@ -35,15 +35,25 @@ type Store interface {
 	UpdateReminderStatus(ctx context.Context, businessID, reminderID, status string, outstandingMinor *int64, sentAt *time.Time) error
 }
 
-type Service struct {
-	repo      Store
-	providers ProviderBundle
+type WhatsAppEntitlementChecker interface {
+	CheckWhatsAppFeatureAllowed(ctx context.Context, businessID string) error
 }
 
-func NewService(repo Store, providers ProviderBundle) *Service {
+type Service struct {
+	repo         Store
+	providers    ProviderBundle
+	entitlements WhatsAppEntitlementChecker
+}
+
+func NewService(repo Store, providers ProviderBundle, entitlements ...WhatsAppEntitlementChecker) *Service {
+	var ent WhatsAppEntitlementChecker
+	if len(entitlements) > 0 {
+		ent = entitlements[0]
+	}
 	return &Service{
-		repo:      repo,
-		providers: providers,
+		repo:         repo,
+		providers:    providers,
+		entitlements: ent,
 	}
 }
 
@@ -125,6 +135,12 @@ func (s *Service) UpdatePreferences(ctx context.Context, businessID, actorID str
 		return nil, &ValidationError{
 			Message:     "One or more notification preference fields are invalid",
 			FieldErrors: fieldErrors,
+		}
+	}
+
+	if input.WhatsAppEnabled != nil && *input.WhatsAppEnabled && s.entitlements != nil {
+		if err := s.entitlements.CheckWhatsAppFeatureAllowed(ctx, businessID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -440,6 +456,72 @@ func (s *Service) HandleMemberInvited(ctx context.Context, ev outbox.Event) erro
 		TextBody:       fmt.Sprintf("Hello %s, you were invited to join %s with the %s role.", display, bizName, payload.Role),
 		ConsentSource:  "business_member_invitation",
 		IdempotencyKey: "member_invited:" + ev.AggregateID,
+	})
+}
+
+// HandleSubscriptionChanged records an in-app subscription alert and optional owner email.
+func (s *Service) HandleSubscriptionChanged(ctx context.Context, ev outbox.Event) error {
+	var payload struct {
+		PlanKey           string `json:"planKey"`
+		PreviousStatus    string `json:"previousStatus"`
+		Status            string `json:"status"`
+		CancelAtPeriodEnd bool   `json:"cancelAtPeriodEnd"`
+	}
+	if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+		return nil
+	}
+
+	planLabel := strings.ToUpper(strings.TrimSpace(payload.PlanKey))
+	if planLabel == "" {
+		planLabel = "PLAN"
+	}
+	title := fmt.Sprintf("Subscription updated (%s: %s)", planLabel, payload.Status)
+	desc := fmt.Sprintf("Your %s plan subscription status is now %s.", planLabel, payload.Status)
+	if payload.CancelAtPeriodEnd {
+		title = fmt.Sprintf("%s subscription scheduled for cancellation", planLabel)
+		desc = fmt.Sprintf("Your %s plan will cancel at the end of the current billing period.", planLabel)
+	}
+
+	href := "/settings/billing"
+	entityType := "subscription"
+	entityID := ev.AggregateID
+	dedupKey := "sub_changed:" + ev.ID
+	_, created, err := s.repo.CreateNotification(ctx, ev.BusinessID, CreateNotificationInput{
+		Type:        TypeSubscription,
+		Category:    CategorySystem,
+		Title:       title,
+		Description: desc,
+		Href:        &href,
+		EntityType:  &entityType,
+		EntityID:    &entityID,
+		DedupKey:    &dedupKey,
+	})
+	if err != nil {
+		return err
+	}
+	if !created {
+		return nil
+	}
+
+	prefs, err := s.repo.GetPreferences(ctx, ev.BusinessID)
+	if err != nil || !prefs.EmailEnabled {
+		return err
+	}
+	ownerInfo, ownerErr := s.repo.GetBusinessOwnerInfo(ctx, ev.BusinessID)
+	if ownerErr != nil || ownerInfo.OwnerEmail == nil || strings.TrimSpace(*ownerInfo.OwnerEmail) == "" {
+		return nil
+	}
+	return s.dispatchEmail(ctx, dispatchEmailInput{
+		BusinessID:     ev.BusinessID,
+		OutboxEventID:  &ev.ID,
+		SourceType:     "subscription",
+		SourceID:       &entityID,
+		Template:       "subscription_changed_v1",
+		To:             strings.TrimSpace(*ownerInfo.OwnerEmail),
+		Subject:        title,
+		TextBody:       desc,
+		ConsentSource:  "business_owner_account",
+		IdempotencyKey: "sub_changed_email:" + ev.ID,
 	})
 }
 

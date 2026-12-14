@@ -32,7 +32,21 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 )
+
+type testAssistantQuotaAdapter struct {
+	sub *subscriptions.Service
+}
+
+func (a testAssistantQuotaAdapter) ResolveQuota(ctx context.Context, businessID string) assistant.PlanQuota {
+	planKey, limit, capMicros := a.sub.ResolveAIQuota(ctx, businessID)
+	return assistant.PlanQuota{
+		PlanKey:       planKey,
+		ActionLimit:   limit,
+		CostCapMicros: capMicros,
+	}
+}
 
 func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Client, []byte) {
 	t.Helper()
@@ -70,6 +84,18 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	auditRepo := audit.NewRepository(database.RawPool())
 	rateLimiter := ratelimit.New(cache.RawClient())
 
+	subRepo := subscriptions.NewRepository(database.RawPool())
+	subService := subscriptions.NewService(subRepo, config.RazorpayConfig{
+		WebhookSecret:     "whsec_integration_test_secret",
+		HTTPTimeout:       2 * time.Second,
+		ReconcileInterval: time.Minute,
+	}, config.AIConfig{
+		MonthlyActionLimit:    25,
+		ProMonthlyActionLimit: 200,
+		PremiumMonthlyLimit:   1000,
+	}, true)
+	subHandler := subscriptions.NewHandler(subService)
+
 	customerRepo := customers.NewRepository(database.RawPool())
 	customerService := customers.NewService(customerRepo, auditRepo)
 	customerHandler := customers.NewHandler(customerService)
@@ -82,11 +108,11 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	orderService := orders.NewService(orderRepo)
 	orderHandler := orders.NewHandler(orderService)
 
-	invoiceRepo := invoices.NewRepository(database.RawPool())
+	invoiceRepo := invoices.NewRepository(database.RawPool(), subService)
 	invoiceService := invoices.NewService(invoiceRepo)
 	invoiceHandler := invoices.NewHandler(invoiceService)
 
-	paymentRepo := payments.NewRepository(database.RawPool())
+	paymentRepo := payments.NewRepository(database.RawPool(), subService)
 	paymentService := payments.NewService(paymentRepo)
 	paymentHandler := payments.NewHandler(paymentService)
 
@@ -97,11 +123,11 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 
 	notifRepo := notifications.NewRepository(database.RawPool())
 	notifProviders := notifications.NewProviderBundle(config.NotificationConfig{HTTPTimeout: 2 * time.Second}, true)
-	notifService := notifications.NewService(notifRepo, notifProviders)
+	notifService := notifications.NewService(notifRepo, notifProviders, subService)
 	notifHandler := notifications.NewHandler(notifService)
 
 	bizRepo := businesses.NewRepository(database.RawPool())
-	bizService := businesses.NewService(bizRepo, auditRepo)
+	bizService := businesses.NewService(bizRepo, auditRepo, subService)
 
 	assistantRepo := assistant.NewRepository(database.RawPool())
 	assistantService := assistant.NewService(assistantRepo, assistant.DomainDependencies{
@@ -128,6 +154,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		CircuitBreakerCooldown:  60 * time.Second,
 		RateLimitPerMinute:      20,
 	}, true, cache.RawClient(), assistant.ServiceOptions{
+		QuotaResolver:        testAssistantQuotaAdapter{sub: subService},
 		RateLimiter:          rateLimiter,
 		AnalyticsInvalidator: analyticsCache,
 	})
@@ -148,6 +175,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		OutboxEvents:            notifHandler.OutboxRoutes(),
 		Conversations:           assistantHandler.ConversationRoutes(),
 		Assistant:               assistantHandler.AssistantRoutes(),
+		Subscription:            subHandler.TenantRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -180,6 +208,8 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		Redis:      cache,
 		Identity:   identityHandler.Routes(jwtSecret),
 		Businesses: bizHandler.Routes(jwtSecret),
+		Plans:      subHandler.PublicPlanRoutes(),
+		Webhooks:   subHandler.WebhookRoutes(),
 		Me:         http.HandlerFunc(identityHandler.GetMe),
 	}, observability.NoopHooks())
 

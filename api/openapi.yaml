@@ -2599,6 +2599,182 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /api/v1/plans:
+    get:
+      operationId: listPlans
+      summary: List available subscription plans
+      description: Returns active SaaS plans, pricing in minor units, and database-configured entitlement limits.
+      security: []
+      responses:
+        "200":
+          description: Active plans retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanListResponse"
+
+  /api/v1/businesses/{businessId}/subscription:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: getBusinessSubscription
+      summary: Get active business subscription, entitlements, and usage
+      description: Returns the current effective plan, Razorpay subscription status, entitlements, and billing-period usage counters.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Subscription summary retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionSummaryResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/businesses/{businessId}/subscription/checkout:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    post:
+      operationId: createSubscriptionCheckout
+      summary: Initiate Razorpay subscription checkout
+      description: |
+        Creates a Razorpay subscription record in `created` state before redirecting
+        the owner to checkout. Paid entitlements activate only after a verified
+        Razorpay webhook or reconciliation confirms activation. Owner role required.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutSubscriptionRequest"
+      responses:
+        "201":
+          description: Subscription checkout created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionCheckoutResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
+  /api/v1/businesses/{businessId}/subscription/cancel:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    post:
+      operationId: cancelBusinessSubscription
+      summary: Cancel active paid subscription
+      description: |
+        Cancels the business's active paid Razorpay subscription immediately or at
+        the end of the current billing cycle. Owner role required.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelSubscriptionRequest"
+      responses:
+        "200":
+          description: Subscription cancellation updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionSummaryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
+  /api/v1/webhooks/razorpay:
+    post:
+      operationId: handleRazorpayWebhook
+      summary: Receive Razorpay subscription webhooks
+      description: |
+        Verifies the `X-Razorpay-Signature` HMAC-SHA256 digest over the exact raw
+        request body, deduplicates external event IDs, ignores out-of-order events,
+        and updates subscription state transactionally.
+      security: []
+      parameters:
+        - name: X-Razorpay-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Razorpay-Event-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Webhook verified and processed or safely deduplicated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RazorpayWebhookResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "413":
+          $ref: "#/components/responses/BadRequestError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -6499,4 +6675,421 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/AssistantActionExecutionResult"
+
+    PlanEntitlements:
+      type: object
+      additionalProperties: false
+      required:
+        - monthlyInvoicesLimit
+        - monthlyAiActionsLimit
+        - maxTeamMembers
+        - monthlyWhatsappLimit
+        - whatsappEnabled
+        - aiReportsEnabled
+        - advancedAnalyticsEnabled
+        - teamManagementEnabled
+      properties:
+        monthlyInvoicesLimit:
+          type: integer
+          description: Monthly issued invoice cap (-1 for unlimited).
+        monthlyAiActionsLimit:
+          type: integer
+          description: Monthly AI assistant action cap (-1 for unlimited).
+        maxTeamMembers:
+          type: integer
+          description: Maximum active and invited team members (-1 for unlimited).
+        monthlyWhatsappLimit:
+          type: integer
+          description: Monthly WhatsApp outbound message cap (-1 for unlimited).
+        whatsappEnabled:
+          type: boolean
+        aiReportsEnabled:
+          type: boolean
+        advancedAnalyticsEnabled:
+          type: boolean
+        teamManagementEnabled:
+          type: boolean
+
+    Plan:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - planKey
+        - name
+        - description
+        - billingInterval
+        - priceMinor
+        - currency
+        - provider
+        - entitlements
+        - isActive
+      properties:
+        id:
+          type: string
+          format: uuid
+        planKey:
+          type: string
+          enum: [free, pro, premium]
+        name:
+          type: string
+        description:
+          type: string
+        billingInterval:
+          type: string
+          enum: [none, month, year]
+        priceMinor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        provider:
+          type: string
+        providerPlanId:
+          type:
+            - string
+            - "null"
+        entitlements:
+          $ref: "#/components/schemas/PlanEntitlements"
+        isActive:
+          type: boolean
+
+    Subscription:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - planId
+        - planKey
+        - provider
+        - status
+        - totalCount
+        - paidCount
+        - cancelAtPeriodEnd
+        - version
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        planId:
+          type: string
+          format: uuid
+        planKey:
+          type: string
+        provider:
+          type: string
+          enum: [internal, razorpay]
+        providerCustomerId:
+          type:
+            - string
+            - "null"
+        providerSubscriptionId:
+          type:
+            - string
+            - "null"
+        providerPaymentId:
+          type:
+            - string
+            - "null"
+        checkoutUrl:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum: [created, authenticated, active, pending, halted, cancelled, completed, expired]
+        totalCount:
+          type: integer
+        paidCount:
+          type: integer
+        currentPeriodStart:
+          type:
+            - string
+            - "null"
+          format: date-time
+        currentPeriodEnd:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cancelAtPeriodEnd:
+          type: boolean
+        cancelledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        version:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    SubscriptionUsageMetric:
+      type: object
+      additionalProperties: false
+      required:
+        - metric
+        - consumed
+        - limit
+        - unlimited
+      properties:
+        metric:
+          type: string
+        consumed:
+          type: integer
+        limit:
+          type: integer
+        unlimited:
+          type: boolean
+
+    SubscriptionUsageSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - periodKey
+        - invoicesIssued
+        - aiActions
+        - whatsappMessages
+        - teamMembers
+      properties:
+        periodKey:
+          type: string
+        invoicesIssued:
+          $ref: "#/components/schemas/SubscriptionUsageMetric"
+        aiActions:
+          $ref: "#/components/schemas/SubscriptionUsageMetric"
+        whatsappMessages:
+          $ref: "#/components/schemas/SubscriptionUsageMetric"
+        teamMembers:
+          $ref: "#/components/schemas/SubscriptionUsageMetric"
+
+    BillingHistoryItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - planKey
+        - planName
+        - billingInterval
+        - priceMinor
+        - currency
+        - provider
+        - status
+        - paidCount
+        - totalCount
+        - cancelAtPeriodEnd
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        planKey:
+          type: string
+        planName:
+          type: string
+        billingInterval:
+          type: string
+          enum: [none, month, year]
+        priceMinor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        provider:
+          type: string
+        providerSubscriptionId:
+          type:
+            - string
+            - "null"
+        providerPaymentId:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum: [created, authenticated, active, pending, halted, cancelled, completed, expired]
+        paidCount:
+          type: integer
+        totalCount:
+          type: integer
+        currentPeriodStart:
+          type:
+            - string
+            - "null"
+          format: date-time
+        currentPeriodEnd:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cancelAtPeriodEnd:
+          type: boolean
+        cancelledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    SubscriptionSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - effectivePlanKey
+        - plan
+        - entitlements
+        - usage
+        - history
+      properties:
+        effectivePlanKey:
+          type: string
+        subscription:
+          oneOf:
+            - $ref: "#/components/schemas/Subscription"
+            - type: "null"
+        pendingCheckout:
+          oneOf:
+            - $ref: "#/components/schemas/Subscription"
+            - type: "null"
+        plan:
+          $ref: "#/components/schemas/Plan"
+        entitlements:
+          $ref: "#/components/schemas/PlanEntitlements"
+        usage:
+          $ref: "#/components/schemas/SubscriptionUsageSnapshot"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillingHistoryItem"
+
+    CheckoutSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - planKey
+      properties:
+        planKey:
+          type: string
+          enum: [pro, premium]
+        totalCount:
+          type: integer
+          minimum: 1
+          maximum: 120
+
+    SubscriptionCheckoutPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - subscriptionId
+      properties:
+        provider:
+          type: string
+          const: razorpay
+        keyId:
+          type:
+            - string
+            - "null"
+        subscriptionId:
+          type: string
+        shortUrl:
+          type:
+            - string
+            - "null"
+
+    SubscriptionCheckoutResult:
+      type: object
+      additionalProperties: false
+      required:
+        - subscription
+        - plan
+        - checkout
+      properties:
+        subscription:
+          $ref: "#/components/schemas/Subscription"
+        plan:
+          $ref: "#/components/schemas/Plan"
+        checkout:
+          $ref: "#/components/schemas/SubscriptionCheckoutPayload"
+
+    CancelSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        cancelAtPeriodEnd:
+          type: boolean
+        reason:
+          type: string
+          maxLength: 500
+
+    RazorpayWebhookResult:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - eventId
+        - eventType
+      properties:
+        status:
+          type: string
+          enum: [processed, duplicate, ignored]
+        eventId:
+          type: string
+        eventType:
+          type: string
+        subscriptionStatus:
+          type:
+            - string
+            - "null"
+
+    PlanListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - plans
+              properties:
+                plans:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Plan"
+
+    SubscriptionSummaryResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/SubscriptionSummary"
+
+    SubscriptionCheckoutResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/SubscriptionCheckoutResult"
+
+    RazorpayWebhookResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/RazorpayWebhookResult"
 

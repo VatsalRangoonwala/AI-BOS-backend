@@ -30,12 +30,23 @@ const (
 	stockModeRestore
 )
 
-type Repository struct {
-	pool *pgxpool.Pool
+type EntitlementChecker interface {
+	CheckInvoiceCreationAllowed(ctx context.Context, businessID string) error
+	ConsumeInvoiceQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
+	ConsumeWhatsAppQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{pool: pool}
+type Repository struct {
+	pool         *pgxpool.Pool
+	entitlements EntitlementChecker
+}
+
+func NewRepository(pool *pgxpool.Pool, entitlements ...EntitlementChecker) *Repository {
+	var ent EntitlementChecker
+	if len(entitlements) > 0 {
+		ent = entitlements[0]
+	}
+	return &Repository{pool: pool, entitlements: ent}
 }
 
 type customerSnapshot struct {
@@ -87,6 +98,12 @@ func (r *Repository) CreateInvoice(
 		}
 		if found {
 			return replay, nil
+		}
+	}
+
+	if r.entitlements != nil {
+		if err := r.entitlements.CheckInvoiceCreationAllowed(ctx, businessID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -619,6 +636,12 @@ func (r *Repository) IssueInvoice(
 		return nil, ErrInvalidInvoiceState
 	}
 
+	if r.entitlements != nil {
+		if err := r.entitlements.ConsumeInvoiceQuotaTx(ctx, tx, businessID); err != nil {
+			return nil, err
+		}
+	}
+
 	var prefix string
 	var seq int
 	if err := tx.QueryRow(ctx, `
@@ -837,6 +860,11 @@ func (r *Repository) ShareInvoice(
 	}
 	if inv.Status == StatusDraft || inv.Status == StatusCancelled {
 		return nil, ErrInvalidInvoiceState
+	}
+	if channel == ChannelWhatsApp && r.entitlements != nil {
+		if err := r.entitlements.ConsumeWhatsAppQuotaTx(ctx, tx, businessID); err != nil {
+			return nil, err
+		}
 	}
 
 	var existingToken *string

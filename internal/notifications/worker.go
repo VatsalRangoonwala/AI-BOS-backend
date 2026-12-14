@@ -23,4 +23,5 @@ func (s *Service) RegisterOutboxHandlers(w *outbox.Worker) {
 	w.Register("payment_reminder.scheduled", func(ctx context.Context, ev outbox.Event) error {
 		return s.HandlePaymentReminder(ctx, ev)
 	})
+	w.Register("subscription.changed", s.HandleSubscriptionChanged)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/logging"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 )
 
 func main() {
@@ -83,6 +84,10 @@ func run(bootstrapLogger *slog.Logger) error {
 	notifRepo := notifications.NewRepository(database.RawPool())
 	notifProviders := notifications.NewProviderBundle(cfg.Notification, isLocalOrTest)
 	notifService := notifications.NewService(notifRepo, notifProviders)
+	subRepo := subscriptions.NewRepository(database.RawPool())
+	subService := subscriptions.NewService(subRepo, cfg.Razorpay, cfg.AI, isLocalOrTest, subscriptions.ServiceOptions{
+		Logger: logger,
+	})
 
 	outboxWorker := outbox.NewWorker(outbox.NewPostgresStore(database.RawPool()), logger)
 	notifService.RegisterOutboxHandlers(outboxWorker)
@@ -113,12 +118,24 @@ func run(bootstrapLogger *slog.Logger) error {
 
 	healthTicker := time.NewTicker(cfg.Worker.HealthInterval)
 	defer healthTicker.Stop()
+	reconcileInterval := cfg.Razorpay.ReconcileInterval
+	if reconcileInterval <= 0 {
+		reconcileInterval = 5 * time.Minute
+	}
+	reconcileTicker := time.NewTicker(reconcileInterval)
+	defer reconcileTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
 			bootstrapLogger.Debug("worker shutdown complete")
 			return nil
+		case <-reconcileTicker.C:
+			if updated, recErr := subService.ReconcileSubscriptions(ctx, 25); recErr != nil {
+				logger.Warn("subscription reconciliation failed", "error", recErr)
+			} else if updated > 0 {
+				logger.Info("reconciled subscriptions", "updated", updated)
+			}
 		case <-healthTicker.C:
 			if err := database.Check(ctx); err != nil {
 				logger.Warn("dependency health check failed", "dependency", "postgres")

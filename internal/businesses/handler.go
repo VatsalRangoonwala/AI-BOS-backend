@@ -30,6 +30,7 @@ type SubRouters struct {
 	OutboxEvents            chi.Router
 	Conversations           chi.Router
 	Assistant               chi.Router
+	Subscription            chi.Router
 	AnalyticsInvalidator    AnalyticsInvalidator
 }
 
@@ -113,6 +114,9 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		}
 		if h.subRouters.Assistant != nil {
 			b.Mount("/assistant", h.subRouters.Assistant)
+		}
+		if h.subRouters.Subscription != nil {
+			b.Mount("/subscription", h.subRouters.Subscription)
 		}
 	})
 
@@ -351,6 +355,9 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 
 	member, err := h.businessService.InviteMember(r.Context(), tenant.BusinessID, user.ID, req.Email, req.Role, meta)
 	if err != nil {
+		if httpserver.RespondIfCodedError(w, r, err) {
+			return
+		}
 		if errors.Is(err, ErrMemberAlreadyExists) {
 			httpserver.RespondError(w, r, http.StatusConflict, "member_already_exists", "This user is already a member or invited", nil, nil)
 			return

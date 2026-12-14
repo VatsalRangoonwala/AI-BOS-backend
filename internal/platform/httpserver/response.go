@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 )
 
@@ -43,6 +44,24 @@ func RespondError(response http.ResponseWriter, request *http.Request, status in
 		RequestID:   RequestIDFromContext(request.Context()),
 		Details:     details,
 	}})
+}
+
+// CodedError allows domain modules to surface structured HTTP status, code, and details without transport coupling.
+type CodedError interface {
+	error
+	HTTPStatusCode() int
+	ErrorCode() string
+	ErrorDetails() any
+}
+
+// RespondIfCodedError writes a standardized error response if err implements CodedError.
+func RespondIfCodedError(response http.ResponseWriter, request *http.Request, err error) bool {
+	var coded CodedError
+	if errors.As(err, &coded) {
+		RespondError(response, request, coded.HTTPStatusCode(), coded.ErrorCode(), coded.Error(), coded.ErrorDetails(), nil)
+		return true
+	}
+	return false
 }
 
 func writeSuccess(response http.ResponseWriter, request *http.Request, status int, data any) {

@@ -206,6 +206,45 @@ func TestLoadFromValidatesAISettings(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesRazorpaySettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":                         "local",
+		"RAZORPAY_KEY_ID":                 "rzp_test_123",
+		"RAZORPAY_KEY_SECRET":             "rzp_secret_abc",
+		"RAZORPAY_WEBHOOK_SECRET":         "whsec_test_123",
+		"RAZORPAY_PRO_PLAN_ID":            "plan_pro_123",
+		"RAZORPAY_PREMIUM_PLAN_ID":        "plan_prem_123",
+		"RAZORPAY_HTTP_TIMEOUT":           "12s",
+		"SUBSCRIPTION_RECONCILE_INTERVAL": "2m",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() razorpay error = %v", err)
+	}
+	if cfg.Razorpay.KeyID != "rzp_test_123" || cfg.Razorpay.ProPlanID != "plan_pro_123" || cfg.Razorpay.HTTPTimeout != 12*time.Second || cfg.Razorpay.ReconcileInterval != 2*time.Minute {
+		t.Fatalf("unexpected Razorpay config: %+v", cfg.Razorpay)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":           "production",
+		"DATABASE_URL":      "postgres://aibos:secret@db.example.com:5432/aibos?sslmode=verify-full",
+		"REDIS_URL":         "rediss://:secret@redis.example.com:6379/0",
+		"FRONTEND_ORIGINS":  "https://app.example.com",
+		"JWT_SECRET":        "a-secure-production-jwt-secret-key-32-chars-long",
+		"RAZORPAY_KEY_ID":   "rzp_live_123",
+		"RAZORPAY_BASE_URL": "http://api.razorpay.com/v1",
+	}))
+	if err == nil {
+		t.Fatal("expected Razorpay validation error")
+	}
+	for _, want := range []string{"RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET", "RAZORPAY_BASE_URL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

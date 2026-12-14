@@ -19,6 +19,8 @@ type Dependencies struct {
 	Redis      HealthChecker
 	Identity   chi.Router
 	Businesses chi.Router
+	Plans      chi.Router
+	Webhooks   chi.Router
 	Me         http.HandlerFunc
 }
 

@@ -64,13 +64,19 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 	router.Get("/healthz", healthHandler)
 	router.Get("/readyz", readinessHandler(dependencies, hooks.Metrics, logger))
 
-	if dependencies.Identity != nil || dependencies.Businesses != nil || dependencies.Me != nil {
+	if dependencies.Identity != nil || dependencies.Businesses != nil || dependencies.Plans != nil || dependencies.Webhooks != nil || dependencies.Me != nil {
 		router.Route("/api/v1", func(api chi.Router) {
 			if dependencies.Identity != nil {
 				api.Mount("/auth", dependencies.Identity)
 			}
 			if dependencies.Businesses != nil {
 				api.Mount("/businesses", dependencies.Businesses)
+			}
+			if dependencies.Plans != nil {
+				api.Mount("/plans", dependencies.Plans)
+			}
+			if dependencies.Webhooks != nil {
+				api.Mount("/webhooks", dependencies.Webhooks)
 			}
 			if dependencies.Me != nil {
 				api.Group(func(meRouter chi.Router) {

@@ -14,7 +14,7 @@ Resolve these decisions before the affected schema/API is considered stable. Eac
 | Payment collection versus manual recording? | Separates customer receivables from SaaS billing | Manual recording MVP; online customer collection later |
 | Invoice sharing channels? | Provider templates/consent/onboarding | Email first; WhatsApp only with opt-in and approved templates |
 | WhatsApp provider/onboarding? | Determines integration contract and support | Meta WhatsApp Business Cloud API with sandbox/staging credentials |
-| Plan limits? | Required for entitlement enforcement and pricing | Put limits in database-configured plan rows, not code constants |
+| Plan limits? | Required for entitlement enforcement and pricing | Put limits in database-configured plan rows, not code constants (seeded defaults in `00011_plans_and_subscriptions.sql`: Free ₹0 / 25 invoices / 25 AI / 2 team seats / 5 WhatsApp; Pro ₹499 / unlimited invoices / 200 AI / 5 team / 100 WhatsApp; Premium ₹1499 / unlimited invoices, team, WhatsApp / 1000 AI — confirm pricing/quotas before launch) |
 | Free plan behavior after limit? | UX and billing conversion | Read-only/upgrade prompt; never delete or hide data |
 | Staff permissions? | Security and workflow | Owner grants named capabilities; conservative defaults |
 | Admin support access? | Privacy and audit | Time-bound, reason-coded, audited impersonation/support session |

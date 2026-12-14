@@ -20,7 +20,7 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | Payments & Reminders | Implemented (Manual payments, multi-invoice allocations, `Idempotency-Key`, `If-Match`, server-updated invoice/order payment status, live customer ledger, overdue sync, scheduled/immediate payment reminders) |
 | Analytics & Notifications | Implemented (Dashboard summary, sales/inventory/customer analytics with Redis versioned caching, low-stock/order/payment/overdue/invite notifications, preferences & WhatsApp opt-in, Resend/WhatsApp Cloud provider adapters, masked delivery logs, outbox dead-letter visibility & replay) |
 | AI assistant | Implemented (Conversations & SSE streaming, dual provider support behind `AI_PROVIDER=gemini|openai` defaulting to Gemini with OpenAI Responses + deterministic local fallback, 7 read tools, 5 write tools with expiring single-use confirmations & version checks, quotas/telemetry/circuit breaker, RBAC & prompt-injection safeguards, evaluation suite) |
-| Plans & Razorpay | Next in Week 14 |
+| Plans & Razorpay | Implemented (DB-configured `plans`, `subscriptions`, `usage_counters`, `webhook_events`; Razorpay checkout/cancel APIs, raw-body HMAC webhook verification with duplicate & out-of-order protection, worker reconciliation, and live entitlement/quota enforcement across invoices, team seats, WhatsApp, and AI assistant) |
 | Operations | Containerized & healthy |
 
 ## Reading order
@@ -111,6 +111,9 @@ The committed `.env.example` contains local-only values. The application does no
 | `AI_TIMEOUT`, `AI_STREAM_TIMEOUT`, `AI_MAX_TOOL_LOOPS`, `AI_CONFIRMATION_TTL` | Per-call model timeout, SSE stream budget, loop cap, and confirmation expiry | `20s`, `60s`, `6`, `15m` |
 | `AI_MONTHLY_ACTION_LIMIT`, `AI_MONTHLY_COST_CAP_MICROS`, `AI_RATE_LIMIT_PER_MINUTE` | Default monthly assistant action quota, optional cost cap, and per-user burst limit | `25`, `0`, `20` |
 | `AI_CIRCUIT_BREAKER_THRESHOLD`, `AI_CIRCUIT_BREAKER_COOLDOWN` | Consecutive provider failure threshold and open-circuit cooldown | `5`, `60s` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Razorpay API credentials (local uses deterministic stub when key/secret unset) and webhook HMAC secret | None |
+| `RAZORPAY_BASE_URL`, `RAZORPAY_HTTP_TIMEOUT`, `SUBSCRIPTION_RECONCILE_INTERVAL` | Razorpay API endpoint, HTTP timeout, and worker subscription reconciliation cadence | `https://api.razorpay.com/v1` / `10s` / `5m` |
+| `RAZORPAY_PRO_PLAN_ID`, `RAZORPAY_PREMIUM_PLAN_ID` | Optional Razorpay dashboard plan ID overrides for `pro` and `premium` plans | None |
 
 `APP_ENV` is always required. `DATABASE_URL`, `REDIS_URL`, and `FRONTEND_ORIGINS` receive defaults only when it is explicitly `local`; they are required in every other environment. Production also requires PostgreSQL TLS, a `rediss://` Redis URL, and HTTPS frontend origins. Wildcard CORS origins are rejected. Connection URLs may contain credentials and must never be printed or committed.
 
