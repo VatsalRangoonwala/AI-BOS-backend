@@ -147,7 +147,7 @@ func (c *HTTPRazorpayClient) doJSON(ctx context.Context, method, path string, bo
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrBillingProviderUnavailable, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

@@ -21,7 +21,7 @@ var (
 	ErrInvalidIdempotencyKey      = errors.New("idempotency key must be 1..128 characters")
 	ErrInvalidIfMatch             = errors.New("invalid If-Match version header")
 	ErrWebhookUnauthorized        = errors.New("invalid Razorpay webhook signature")
-	ErrWebhookSecretUnconfigured  = errors.New("Razorpay webhook secret is not configured")
+	ErrWebhookSecretUnconfigured  = errors.New("razorpay webhook secret is not configured")
 	ErrInvalidWebhookPayload      = errors.New("invalid Razorpay webhook payload")
 	ErrBillingProviderUnavailable = errors.New("billing provider is currently unavailable")
 	ErrBillingProviderRejected    = errors.New("billing provider rejected the request")

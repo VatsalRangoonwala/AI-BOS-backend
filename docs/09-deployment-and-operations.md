@@ -33,7 +33,7 @@ ANALYTICS_CACHE_TTL
 
 ## CI/CD
 
-1. Pull request: format, lint, unit tests, integration containers, migration tests, OpenAPI validation, vulnerability/secret scans, and build.
+1. Pull request: format, lint, unit tests, integration containers, migration tests, OpenAPI validation, vulnerability and secret scans, and build.
 2. Merge to main: build immutable API/worker images, publish signed artifacts, and deploy to staging.
 3. Staging: smoke and contract tests, migration dry run, provider sandbox checks.
 4. Production: approval gate, expand/contract migrations, rolling deploy, health checks, smoke test, and monitored rollout.
