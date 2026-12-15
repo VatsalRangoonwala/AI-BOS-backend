@@ -12,7 +12,7 @@ Run against real PostgreSQL and Redis containers. Cover migrations, repository q
 
 ### Contract tests
 
-Validate handlers against `api/openapi.yaml` and generated frontend types. Every endpoint has success, validation, unauthorized, cross-tenant, conflict, and dependency-failure examples.
+Validate handlers against `api/openapi.yaml` and generated frontend types. `test/integration/contract_test.go` verifies live `chi` route/method parity against `api/openapi.yaml` and exercises response envelopes, `X-Request-Id` propagation, validation (`422`), unauthorized (`401`), cross-tenant (`403`), not-found (`404`), conflict (`409`), payload-limit (`413`), and dependency-failure (`503`) contracts.
 
 ### End-to-end tests
 
@@ -30,7 +30,7 @@ Exercise browser-facing journeys: register/verify, create business, invite staff
 
 ## Performance tests
 
-Use a production-like dataset and k6 (or equivalent) to test:
+Use a production-like dataset and the `k6` scripts under `test/load/` (`test/load/api_load.js`, `test/load/outbox_burst.js`, `make load-test`, `make load-test-burst`) alongside `TestConcurrentAPILatencyAndOutboxBurst` to test:
 
 - 1,000 concurrent users for login, list/search, invoice creation, and dashboard reads.
 - p95 normal API latency below 300 ms and p99 below 1 second for the agreed profile.

@@ -132,6 +132,8 @@ make test-integration # real PostgreSQL and Redis checks; start dependencies fir
 make build            # build bin/api and bin/worker
 make openapi-lint     # validate api/openapi.yaml
 make security         # module verification and govulncheck
+make load-test        # run k6 1,000-VU API load script (test/load/api_load.js)
+make load-test-burst  # run k6 outbox queue-burst script (test/load/outbox_burst.js)
 make migrate-up       # apply versioned SQL migrations
 make docker-down      # stop local containers
 ```

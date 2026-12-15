@@ -10,7 +10,7 @@ DATABASE_URL ?= postgres://aibos:aibos_local@localhost:5432/aibos?sslmode=disabl
 # for ubuntu system
 LOCAL_DATABASE_URL ?= postgres://aibos:aibos_local@localhost:5433/aibos?sslmode=disable
 
-.PHONY: fmt fmt-check lint test test-integration build docker-up docker-up-host docker-up-no-build docker-down migrate-up openapi-lint security clean
+.PHONY: fmt fmt-check lint test test-integration build docker-up docker-up-host docker-up-no-build docker-down migrate-up openapi-lint security load-test load-test-burst clean
 
 fmt:
 	$(GO) fmt ./...
@@ -61,6 +61,12 @@ openapi-lint:
 security:
 	$(GO) mod verify
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+load-test:
+	k6 run test/load/api_load.js
+
+load-test-burst:
+	k6 run test/load/outbox_burst.js
 
 clean:
 	rm -f $(BIN_DIR)/api $(BIN_DIR)/worker

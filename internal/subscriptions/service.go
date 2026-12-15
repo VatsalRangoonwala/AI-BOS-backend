@@ -32,6 +32,7 @@ type Store interface {
 	ApplyReconciledSubscription(ctx context.Context, subID string, providerSub RazorpaySubscription) (bool, error)
 	CountActiveAndInvitedMembers(ctx context.Context, businessID string) (int, error)
 	CheckMetricAllowance(ctx context.Context, businessID, metric string, limit int, planKey, feature, message string) error
+	CheckMetricAllowanceTx(ctx context.Context, tx pgx.Tx, businessID, metric string, limit int, planKey, feature, message string) error
 	ConsumeMetricUsageTx(ctx context.Context, tx pgx.Tx, businessID, metric, periodKey string, limit int, planKey, feature, message string) error
 	ConsumeMetricUsage(ctx context.Context, businessID, metric string, limit int, planKey, feature, message string) error
 }
@@ -369,6 +370,10 @@ func (s *Service) ResolveAIQuota(ctx context.Context, businessID string) (string
 	return plan.PlanKey, limit, s.aiCfg.MonthlyCostCapMicros
 }
 
+func invoiceLimitMessage(plan Plan) string {
+	return fmt.Sprintf("Monthly invoice limit (%d) reached on the %s plan. Please upgrade to issue more invoices.", plan.Entitlements.MonthlyInvoicesLimit, plan.Name)
+}
+
 func (s *Service) CheckInvoiceCreationAllowed(ctx context.Context, businessID string) error {
 	plan, _, _, err := s.repo.GetEffectivePlanAndSubscription(ctx, businessID)
 	if err != nil {
@@ -381,7 +386,25 @@ func (s *Service) CheckInvoiceCreationAllowed(ctx context.Context, businessID st
 		plan.Entitlements.MonthlyInvoicesLimit,
 		plan.PlanKey,
 		"monthly_invoices",
-		fmt.Sprintf("Monthly invoice limit (%d) reached on the %s plan. Please upgrade to issue more invoices.", plan.Entitlements.MonthlyInvoicesLimit, plan.Name),
+		invoiceLimitMessage(plan),
+	)
+}
+
+// CheckInvoiceCreationAllowedTx checks the monthly invoice allowance using an existing DB transaction to avoid nested pool checkouts.
+func (s *Service) CheckInvoiceCreationAllowedTx(ctx context.Context, tx pgx.Tx, businessID string) error {
+	plan, err := s.repo.GetEffectivePlanTx(ctx, tx, businessID)
+	if err != nil {
+		return err
+	}
+	return s.repo.CheckMetricAllowanceTx(
+		ctx,
+		tx,
+		businessID,
+		MetricInvoicesIssued,
+		plan.Entitlements.MonthlyInvoicesLimit,
+		plan.PlanKey,
+		"monthly_invoices",
+		invoiceLimitMessage(plan),
 	)
 }
 
@@ -399,7 +422,7 @@ func (s *Service) ConsumeInvoiceQuotaTx(ctx context.Context, tx pgx.Tx, business
 		plan.Entitlements.MonthlyInvoicesLimit,
 		plan.PlanKey,
 		"monthly_invoices",
-		fmt.Sprintf("Monthly invoice limit (%d) reached on the %s plan. Please upgrade to issue more invoices.", plan.Entitlements.MonthlyInvoicesLimit, plan.Name),
+		invoiceLimitMessage(plan),
 	)
 }
 

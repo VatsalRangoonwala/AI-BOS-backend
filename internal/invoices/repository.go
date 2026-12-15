@@ -31,7 +31,7 @@ const (
 )
 
 type EntitlementChecker interface {
-	CheckInvoiceCreationAllowed(ctx context.Context, businessID string) error
+	CheckInvoiceCreationAllowedTx(ctx context.Context, tx pgx.Tx, businessID string) error
 	ConsumeInvoiceQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
 	ConsumeWhatsAppQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
 }
@@ -114,7 +114,7 @@ func (r *Repository) CreateInvoice(
 	}
 
 	if r.entitlements != nil {
-		if err := r.entitlements.CheckInvoiceCreationAllowed(ctx, businessID); err != nil {
+		if err := r.entitlements.CheckInvoiceCreationAllowedTx(ctx, tx, businessID); err != nil {
 			return nil, err
 		}
 	}

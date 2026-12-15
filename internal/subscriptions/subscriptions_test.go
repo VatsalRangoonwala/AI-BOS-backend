@@ -280,6 +280,10 @@ func (f *fakeStore) CheckMetricAllowance(_ context.Context, _ string, metric str
 	return nil
 }
 
+func (f *fakeStore) CheckMetricAllowanceTx(ctx context.Context, _ pgx.Tx, businessID, metric string, limit int, planKey, feature, message string) error {
+	return f.CheckMetricAllowance(ctx, businessID, metric, limit, planKey, feature, message)
+}
+
 func (f *fakeStore) ConsumeMetricUsageTx(context.Context, pgx.Tx, string, string, string, int, string, string, string) error {
 	return nil
 }
@@ -362,10 +366,14 @@ func TestServiceCheckoutIdempotencyEntitlementsAndReconcile(t *testing.T) {
 		t.Fatalf("expected idempotent replay with 1 provider call, got calls=%d", client.createCalls.Load())
 	}
 
-	// Entitlement checks
+	// Entitlement checks (non-tx and tx paths)
+	store.effectivePlanKey = "free"
 	store.invoicesUsed = 2
 	if err := svc.CheckInvoiceCreationAllowed(ctx, bizID); !errors.Is(err, subscriptions.ErrPlanLimitExceeded) {
 		t.Fatalf("expected invoice plan limit exceeded on free, got %v", err)
+	}
+	if err := svc.CheckInvoiceCreationAllowedTx(ctx, nil, bizID); !errors.Is(err, subscriptions.ErrPlanLimitExceeded) {
+		t.Fatalf("expected tx invoice plan limit exceeded on free, got %v", err)
 	}
 	store.memberCount = 2
 	if err := svc.CheckTeamInviteAllowed(ctx, bizID); !errors.Is(err, subscriptions.ErrPlanLimitExceeded) {
@@ -376,6 +384,9 @@ func TestServiceCheckoutIdempotencyEntitlementsAndReconcile(t *testing.T) {
 	store.effectivePlanKey = "pro"
 	if err := svc.CheckInvoiceCreationAllowed(ctx, bizID); err != nil {
 		t.Fatalf("pro plan should allow unlimited invoices, got %v", err)
+	}
+	if err := svc.CheckInvoiceCreationAllowedTx(ctx, nil, bizID); err != nil {
+		t.Fatalf("pro plan should allow unlimited invoices in tx check, got %v", err)
 	}
 	if err := svc.CheckTeamInviteAllowed(ctx, bizID); err != nil {
 		t.Fatalf("pro plan should allow 3rd team member, got %v", err)

@@ -806,12 +806,22 @@ func (r *Repository) CountActiveAndInvitedMembers(ctx context.Context, businessI
 	return count, nil
 }
 
+// CheckMetricAllowance verifies whether a metered feature remains within its monthly plan limit.
 func (r *Repository) CheckMetricAllowance(ctx context.Context, businessID, metric string, limit int, planKey, feature, message string) error {
+	return checkMetricAllowanceWithQuery(ctx, r.pool, businessID, metric, limit, planKey, feature, message)
+}
+
+// CheckMetricAllowanceTx verifies whether a metered feature remains within its monthly plan limit using an active transaction.
+func (r *Repository) CheckMetricAllowanceTx(ctx context.Context, tx pgx.Tx, businessID, metric string, limit int, planKey, feature, message string) error {
+	return checkMetricAllowanceWithQuery(ctx, tx, businessID, metric, limit, planKey, feature, message)
+}
+
+func checkMetricAllowanceWithQuery(ctx context.Context, q queryRower, businessID, metric string, limit int, planKey, feature, message string) error {
 	if limit < 0 {
 		return nil
 	}
 	periodKey := CurrentPeriodKey(time.Now().UTC())
-	consumed, err := r.getUsageCounter(ctx, businessID, metric, periodKey)
+	consumed, err := getUsageCounterWithQuery(ctx, q, businessID, metric, periodKey)
 	if err != nil {
 		return err
 	}
@@ -872,8 +882,12 @@ func (r *Repository) ConsumeMetricUsage(ctx context.Context, businessID, metric 
 }
 
 func (r *Repository) getUsageCounter(ctx context.Context, businessID, metric, periodKey string) (int, error) {
+	return getUsageCounterWithQuery(ctx, r.pool, businessID, metric, periodKey)
+}
+
+func getUsageCounterWithQuery(ctx context.Context, q queryRower, businessID, metric, periodKey string) (int, error) {
 	var consumed int
-	err := r.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT consumed
 		FROM usage_counters
 		WHERE business_id = $1 AND metric = $2 AND period_key = $3

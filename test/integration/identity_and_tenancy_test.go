@@ -197,6 +197,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	)
 	identityHandler := identity.NewHandler(identityService, bizService, rateLimiter, false)
 
+	metricsReg := observability.NewRegistry()
 	server := httpserver.New(httpserver.Config{
 		Addr:              "127.0.0.1:0",
 		FrontendOrigins:   []string{"http://localhost:3000"},
@@ -213,6 +214,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	}, slog.New(slog.NewJSONHandler(io.Discard, nil)), httpserver.Dependencies{
 		Postgres:   database,
 		Redis:      cache,
+		Metrics:    metricsReg.HTTPHandler("api"),
 		Identity:   identityHandler.Routes(jwtSecret),
 		Businesses: bizHandler.Routes(jwtSecret),
 		Plans:      subHandler.PublicPlanRoutes(),
@@ -220,7 +222,10 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		Contact:    supportHandler.ContactRoutes(),
 		Me:         http.HandlerFunc(identityHandler.GetMe),
 		MeRouter:   identityHandler.MeRoutes(),
-	}, observability.NoopHooks())
+	}, observability.Hooks{
+		Metrics: metricsReg,
+		Tracer:  observability.NewW3CTracer(),
+	})
 
 	return server.Handler(), database, cache, jwtSecret
 }

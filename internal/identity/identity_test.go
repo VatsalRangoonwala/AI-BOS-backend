@@ -556,8 +556,8 @@ func TestAsyncAuthMailer(t *testing.T) {
 			t.Fatalf("SendPasswordResetEmail error: %v", err)
 		}
 
-		cancel()
 		mailer.Close()
+		cancel()
 
 		sender.mu.Lock()
 		calls := sender.calls
