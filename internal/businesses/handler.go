@@ -56,6 +56,7 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 
 	r.Use(httpserver.Authenticate(jwtSecret))
 	r.Use(httpserver.RequireAuth)
+	r.Use(httpserver.RequireCSRFForCookies)
 
 	r.Get("/", h.ListBusinesses)
 	r.Post("/", h.CreateBusiness)

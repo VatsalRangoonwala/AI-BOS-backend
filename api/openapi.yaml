@@ -9,6 +9,12 @@ info:
     digits, '.', '_', and '-' up to 128 characters) or generates a unique ID.
     Every response returns the effective ID in the `X-Request-Id` header and
     in the response JSON envelope.
+
+    Cookie-authenticated mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`
+    when `Authorization: Bearer ...` is absent) require double-submit CSRF
+    protection: send `X-CSRF-Token` matching the `aibos_csrf_token` cookie
+    issued by `/api/v1/auth/csrf`, `/api/v1/auth/login`, `/api/v1/auth/register`,
+    or `/api/v1/auth/refresh`.
 servers:
   - url: /
 paths:
@@ -77,6 +83,25 @@ paths:
                       postgres: unavailable
                       redis: ok
 
+  /api/v1/auth/csrf:
+    get:
+      operationId: getCsrfToken
+      summary: Issue or retrieve a CSRF double-submit token
+      description: Issues or returns the `aibos_csrf_token` double-submit cookie and echoes it in `X-CSRF-Token` and the response body for browser clients using cookie sessions.
+      security: []
+      responses:
+        "200":
+          description: CSRF token issued.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+            X-CSRF-Token:
+              $ref: "#/components/headers/CsrfToken"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CsrfTokenResponse"
+
   /api/v1/auth/register:
     post:
       operationId: register
@@ -137,7 +162,7 @@ paths:
     post:
       operationId: refreshTokens
       summary: Refresh access token
-      description: Exchanges a valid rotating refresh token (from cookie or payload) for a new access token and rotated refresh token.
+      description: Exchanges a valid rotating refresh token (from cookie or payload) for a new access token and rotated refresh token. Cookie-based refresh requires `X-CSRF-Token` matching `aibos_csrf_token`.
       security: []
       requestBody:
         required: false
@@ -151,18 +176,22 @@ paths:
           headers:
             X-Request-Id:
               $ref: "#/components/headers/RequestId"
+            X-CSRF-Token:
+              $ref: "#/components/headers/CsrfToken"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
 
   /api/v1/auth/logout:
     post:
       operationId: logout
       summary: Revoke active session
-      description: Revokes the current refresh session and clears session cookies.
+      description: Revokes the current refresh session and clears session cookies. Cookie-authenticated calls require `X-CSRF-Token`.
       security:
         - BearerAuth: []
       responses:
@@ -175,6 +204,32 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessMessageResponse"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/auth/resend-verification:
+    post:
+      operationId: resendVerificationEmail
+      summary: Resend email verification link
+      description: Generates a fresh email verification token and dispatches a verification email to the authenticated user if not yet verified.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Verification email queued if the account is not yet verified.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessMessageResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "429":
+          $ref: "#/components/responses/TooManyRequestsError"
 
   /api/v1/auth/verify-email:
     post:
@@ -2999,6 +3054,12 @@ components:
         minLength: 1
         maxLength: 128
         pattern: "^[A-Za-z0-9._-]+$"
+    CsrfToken:
+      description: Double-submit CSRF token synced with the `aibos_csrf_token` cookie for cookie-authenticated mutations.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
 
   parameters:
     BusinessId:
@@ -3422,6 +3483,25 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/AuthTokensData"
+
+    CsrfTokenData:
+      type: object
+      additionalProperties: false
+      required:
+        - csrfToken
+      properties:
+        csrfToken:
+          type: string
+          minLength: 16
+          maxLength: 128
+
+    CsrfTokenResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/CsrfTokenData"
 
     UserMembershipSummary:
       type: object

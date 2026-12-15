@@ -183,6 +183,15 @@ func run(bootstrapLogger *slog.Logger) error {
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
+	authMailer := identity.NewAsyncAuthMailer(notifProviders.Email, logger, 0)
+	authMailer.Start(ctx)
+	defer authMailer.Close()
+
+	frontendURL := ""
+	if len(cfg.HTTP.FrontendOrigins) > 0 {
+		frontendURL = cfg.HTTP.FrontendOrigins[0]
+	}
+
 	userRepo := identity.NewRepository(database.RawPool())
 	identityService := identity.NewService(
 		userRepo,
@@ -191,6 +200,11 @@ func run(bootstrapLogger *slog.Logger) error {
 		cfg.Auth.JWTSecret,
 		cfg.Auth.AccessTokenTTL,
 		cfg.Auth.RefreshTokenTTL,
+		identity.ServiceOptions{
+			EmailSender: authMailer,
+			FrontendURL: frontendURL,
+			Logger:      logger,
+		},
 	)
 	identityHandler := identity.NewHandler(
 		identityService,

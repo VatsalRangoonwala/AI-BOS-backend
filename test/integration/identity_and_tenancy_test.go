@@ -847,3 +847,120 @@ func TestProfileSecuritySessionsSupportAndContact(t *testing.T) {
 		t.Fatalf("unexpected contact inquiry response: %+v", contactResp.Data)
 	}
 }
+
+func TestCookieCSRFAndAuthEmailTokens(t *testing.T) {
+	handler, db, redisClient, _ := setupTestApp(t)
+	defer db.Close()
+	defer func() {
+		if closeErr := redisClient.Close(); closeErr != nil {
+			t.Errorf("close Redis client: %v", closeErr)
+		}
+	}()
+
+	uniqueSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	email := fmt.Sprintf("csrf_user_%s@example.com", uniqueSuffix)
+
+	// 1. Bootstrap CSRF token endpoint
+	csrfReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/csrf", nil)
+	csrfRec := httptest.NewRecorder()
+	handler.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusOK {
+		t.Fatalf("GET /auth/csrf status = %d, want 200; body=%s", csrfRec.Code, csrfRec.Body.String())
+	}
+	if csrfRec.Header().Get(httpserver.CSRFHeaderName) == "" {
+		t.Fatal("expected X-CSRF-Token response header on /auth/csrf")
+	}
+
+	// 2. Register user and verify auth + CSRF cookies are issued alongside email_verification token row
+	regRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email":        email,
+		"password":     "StrongPass!123",
+		"fullName":     "CSRF User",
+		"businessName": "CSRF Bakery",
+	})
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, want 201; body=%s", regRec.Code, regRec.Body.String())
+	}
+	var regAuth authResponseEnvelope
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regAuth); err != nil {
+		t.Fatalf("unmarshal register response: %v", err)
+	}
+
+	cookies := regRec.Result().Cookies()
+	var csrfToken string
+	for _, c := range cookies {
+		if c.Name == httpserver.CSRFCookieName {
+			csrfToken = c.Value
+		}
+	}
+	if csrfToken == "" {
+		t.Fatal("expected aibos_csrf_token cookie on register")
+	}
+
+	var verifyTokenCount int
+	if err := db.RawPool().QueryRow(
+		context.Background(),
+		`SELECT COUNT(*) FROM auth_tokens WHERE user_id = $1 AND token_type = 'email_verification' AND consumed_at IS NULL`,
+		regAuth.Data.User.ID,
+	).Scan(&verifyTokenCount); err != nil || verifyTokenCount < 1 {
+		t.Fatalf("expected persisted email_verification token on register, count=%d err=%v", verifyTokenCount, err)
+	}
+
+	// 3. Cookie-only mutation on /me without X-CSRF-Token must fail 403 csrf_invalid
+	noCSRFRec := doRequestWithCookies(t, handler, http.MethodPatch, "/api/v1/me", "", map[string]string{
+		"fullName": "Blocked Update",
+	}, cookies, "")
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("cookie PATCH /me without CSRF status = %d, want 403; body=%s", noCSRFRec.Code, noCSRFRec.Body.String())
+	}
+
+	// 4. Cookie-only mutation on /me with matching X-CSRF-Token succeeds
+	reqWithCSRF := httptest.NewRequest(http.MethodPatch, "/api/v1/me", bytes.NewReader([]byte(`{"fullName":"Cookie Verified User"}`)))
+	reqWithCSRF.Header.Set("Content-Type", "application/json")
+	reqWithCSRF.Header.Set(httpserver.CSRFHeaderName, csrfToken)
+	for _, c := range cookies {
+		reqWithCSRF.AddCookie(c)
+	}
+	recWithCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(recWithCSRF, reqWithCSRF)
+	if recWithCSRF.Code != http.StatusOK {
+		t.Fatalf("cookie PATCH /me with CSRF status = %d, want 200; body=%s", recWithCSRF.Code, recWithCSRF.Body.String())
+	}
+
+	// 5. Cookie-based refresh requires CSRF token and rotates cookies on success
+	refreshNoCSRF := doRequestWithCookies(t, handler, http.MethodPost, "/api/v1/auth/refresh", "", nil, cookies, "")
+	if refreshNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("cookie refresh without CSRF status = %d, want 403; body=%s", refreshNoCSRF.Code, refreshNoCSRF.Body.String())
+	}
+
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refreshReq.Header.Set(httpserver.CSRFHeaderName, csrfToken)
+	for _, c := range cookies {
+		refreshReq.AddCookie(c)
+	}
+	refreshRec := httptest.NewRecorder()
+	handler.ServeHTTP(refreshRec, refreshReq)
+	if refreshRec.Code != http.StatusOK {
+		t.Fatalf("cookie refresh with CSRF status = %d, want 200; body=%s", refreshRec.Code, refreshRec.Body.String())
+	}
+
+	// 6. Resend verification & forgot-password persist new auth_tokens rows
+	resendRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/resend-verification", regAuth.Data.AccessToken, nil)
+	if resendRec.Code != http.StatusOK {
+		t.Fatalf("POST /auth/resend-verification status = %d, want 200; body=%s", resendRec.Code, resendRec.Body.String())
+	}
+	forgotRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/forgot-password", "", map[string]string{
+		"email": email,
+	})
+	if forgotRec.Code != http.StatusOK {
+		t.Fatalf("POST /auth/forgot-password status = %d, want 200; body=%s", forgotRec.Code, forgotRec.Body.String())
+	}
+	var resetTokenCount int
+	if err := db.RawPool().QueryRow(
+		context.Background(),
+		`SELECT COUNT(*) FROM auth_tokens WHERE user_id = $1 AND token_type = 'password_reset' AND consumed_at IS NULL`,
+		regAuth.Data.User.ID,
+	).Scan(&resetTokenCount); err != nil || resetTokenCount < 1 {
+		t.Fatalf("expected persisted password_reset token, count=%d err=%v", resetTokenCount, err)
+	}
+}

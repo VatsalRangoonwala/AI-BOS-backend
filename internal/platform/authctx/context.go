@@ -7,9 +7,17 @@ import (
 
 type contextKey string
 
+type AuthSource string
+
 const (
-	userContextKey   contextKey = "aibos_auth_user"
-	tenantContextKey contextKey = "aibos_auth_tenant"
+	AuthSourceBearer AuthSource = "bearer"
+	AuthSourceCookie AuthSource = "cookie"
+)
+
+const (
+	userContextKey       contextKey = "aibos_auth_user"
+	authSourceContextKey contextKey = "aibos_auth_source"
+	tenantContextKey     contextKey = "aibos_auth_tenant"
 )
 
 var (
@@ -37,6 +45,17 @@ func WithAuth(ctx context.Context, user AuthUser) context.Context {
 func UserFromContext(ctx context.Context) (AuthUser, bool) {
 	u, ok := ctx.Value(userContextKey).(AuthUser)
 	return u, ok
+}
+
+// WithAuthSource records whether the request authenticated via Bearer header or cookie.
+func WithAuthSource(ctx context.Context, source AuthSource) context.Context {
+	return context.WithValue(ctx, authSourceContextKey, source)
+}
+
+// AuthSourceFromContext retrieves the authentication transport source from context.
+func AuthSourceFromContext(ctx context.Context) (AuthSource, bool) {
+	s, ok := ctx.Value(authSourceContextKey).(AuthSource)
+	return s, ok
 }
 
 // WithTenant stores the active business/tenant context and membership role.

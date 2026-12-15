@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/authctx"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/security"
+	"github.com/go-chi/chi/v5"
 )
 
 type fakeChecker func(context.Context) error
@@ -169,6 +172,105 @@ func TestCORSMiddlewareAllowsConfiguredOrigin(t *testing.T) {
 
 	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
 		t.Fatalf("Access-Control-Allow-Origin = %q", got)
+	}
+}
+
+func TestCORSMiddlewareAllowsCSRFHeader(t *testing.T) {
+	t.Parallel()
+
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/me", nil)
+	request.Header.Set("Origin", "http://localhost:3000")
+	request.Header.Set("Access-Control-Request-Method", http.MethodPatch)
+	request.Header.Set("Access-Control-Request-Headers", "Content-Type, "+CSRFHeaderName)
+	response := httptest.NewRecorder()
+	testServer(nil, nil).Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
+		t.Fatalf("preflight status = %d", response.Code)
+	}
+	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Fatalf("Access-Control-Allow-Origin = %q", got)
+	}
+}
+
+func TestCSRFMiddlewareForCookieAuthenticatedRequests(t *testing.T) {
+	t.Parallel()
+
+	jwtSecret := []byte("httpserver-csrf-test-secret-32-bytes!!")
+	token, err := security.GenerateAccessToken("user-1", "alice@example.com", jwtSecret, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("generate jwt: %v", err)
+	}
+
+	router := chi.NewRouter()
+	router.Use(Authenticate(jwtSecret))
+	router.Use(RequireAuth)
+	router.Use(RequireCSRFForCookies)
+	router.Get("/item", func(w http.ResponseWriter, r *http.Request) {
+		src, _ := authctx.AuthSourceFromContext(r.Context())
+		writeSuccess(w, r, http.StatusOK, map[string]string{"source": string(src)})
+	})
+	router.Post("/item", func(w http.ResponseWriter, r *http.Request) {
+		src, _ := authctx.AuthSourceFromContext(r.Context())
+		writeSuccess(w, r, http.StatusOK, map[string]string{"source": string(src)})
+	})
+
+	csrfVal := "valid-csrf-token-value-123456"
+
+	// 1. Cookie GET does not require CSRF header
+	reqGet := httptest.NewRequest(http.MethodGet, "/item", nil)
+	reqGet.AddCookie(&http.Cookie{Name: AccessCookieName, Value: token})
+	recGet := httptest.NewRecorder()
+	router.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("cookie GET status = %d, want 200", recGet.Code)
+	}
+
+	// 2. Cookie POST without CSRF header fails 403 csrf_invalid
+	reqNoHeader := httptest.NewRequest(http.MethodPost, "/item", nil)
+	reqNoHeader.AddCookie(&http.Cookie{Name: AccessCookieName, Value: token})
+	reqNoHeader.AddCookie(&http.Cookie{Name: CSRFCookieName, Value: csrfVal})
+	recNoHeader := httptest.NewRecorder()
+	router.ServeHTTP(recNoHeader, reqNoHeader)
+	if recNoHeader.Code != http.StatusForbidden {
+		t.Fatalf("cookie POST without header status = %d, want 403", recNoHeader.Code)
+	}
+	var errResp errorResponse
+	decodeResponse(t, recNoHeader, &errResp)
+	if errResp.Error.Code != "csrf_invalid" {
+		t.Fatalf("error code = %q, want csrf_invalid", errResp.Error.Code)
+	}
+
+	// 3. Cookie POST with mismatched CSRF header fails 403
+	reqMismatch := httptest.NewRequest(http.MethodPost, "/item", nil)
+	reqMismatch.AddCookie(&http.Cookie{Name: AccessCookieName, Value: token})
+	reqMismatch.AddCookie(&http.Cookie{Name: CSRFCookieName, Value: csrfVal})
+	reqMismatch.Header.Set(CSRFHeaderName, "wrong-csrf-token-value-123456")
+	recMismatch := httptest.NewRecorder()
+	router.ServeHTTP(recMismatch, reqMismatch)
+	if recMismatch.Code != http.StatusForbidden {
+		t.Fatalf("cookie POST mismatched header status = %d, want 403", recMismatch.Code)
+	}
+
+	// 4. Cookie POST with matching CSRF cookie and header succeeds
+	reqMatch := httptest.NewRequest(http.MethodPost, "/item", nil)
+	reqMatch.AddCookie(&http.Cookie{Name: AccessCookieName, Value: token})
+	reqMatch.AddCookie(&http.Cookie{Name: CSRFCookieName, Value: csrfVal})
+	reqMatch.Header.Set(CSRFHeaderName, csrfVal)
+	recMatch := httptest.NewRecorder()
+	router.ServeHTTP(recMatch, reqMatch)
+	if recMatch.Code != http.StatusOK {
+		t.Fatalf("cookie POST matching CSRF status = %d, want 200; body=%s", recMatch.Code, recMatch.Body.String())
+	}
+
+	// 5. Bearer POST bypasses CSRF even when cookies are attached
+	reqBearer := httptest.NewRequest(http.MethodPost, "/item", nil)
+	reqBearer.Header.Set("Authorization", "Bearer "+token)
+	reqBearer.AddCookie(&http.Cookie{Name: AccessCookieName, Value: token})
+	recBearer := httptest.NewRecorder()
+	router.ServeHTTP(recBearer, reqBearer)
+	if recBearer.Code != http.StatusOK {
+		t.Fatalf("bearer POST status = %d, want 200", recBearer.Code)
 	}
 }
 

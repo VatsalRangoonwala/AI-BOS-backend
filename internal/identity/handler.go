@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/authctx"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/httpserver"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/security"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -39,6 +41,7 @@ func NewHandler(
 func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 	r := chi.NewRouter()
 
+	r.Get("/csrf", h.GetCSRF)
 	r.Post("/register", h.Register)
 	r.Post("/login", h.Login)
 	r.Post("/refresh", h.Refresh)
@@ -49,8 +52,10 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 	r.Group(func(protected chi.Router) {
 		protected.Use(httpserver.Authenticate(jwtSecret))
 		protected.Use(httpserver.RequireAuth)
+		protected.Use(httpserver.RequireCSRFForCookies)
 		protected.Post("/logout", h.Logout)
 		protected.Post("/change-password", h.ChangePassword)
+		protected.Post("/resend-verification", h.ResendVerification)
 	})
 
 	return r
@@ -66,6 +71,26 @@ func (h *Handler) MeRoutes() chi.Router {
 	return r
 }
 
+func (h *Handler) GetCSRF(w http.ResponseWriter, r *http.Request) {
+	token := ""
+	if cookie, err := r.Cookie(httpserver.CSRFCookieName); err == nil {
+		trimmed := strings.TrimSpace(cookie.Value)
+		if len(trimmed) >= 16 && !strings.ContainsAny(trimmed, " \t\r\n;") {
+			token = trimmed
+		}
+	}
+	if token == "" {
+		generated, err := security.GenerateRandomToken(32)
+		if err != nil {
+			httpserver.RespondError(w, r, http.StatusInternalServerError, "internal_error", "Failed to issue CSRF token", nil, nil)
+			return
+		}
+		token = generated
+	}
+	h.setCSRFCookie(w, token)
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"csrfToken": token})
+}
+
 type registerPayload struct {
 	Email        string `json:"email"`
 	Password     string `json:"password"`
@@ -77,7 +102,7 @@ type registerPayload struct {
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	// Rate limiting: 10 attempts per minute per IP
 	if h.rateLimiter != nil {
-		ip := r.RemoteAddr
+		ip := clientIP(r)
 		allowed, _ := h.rateLimiter.Allow(r.Context(), "register:"+ip, 10, time.Minute)
 		if !allowed {
 			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many registration attempts. Please try again later.", nil, nil)
@@ -123,7 +148,7 @@ type loginPayload struct {
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	// Rate limiting: 10 login attempts per minute per IP
 	if h.rateLimiter != nil {
-		ip := r.RemoteAddr
+		ip := clientIP(r)
 		allowed, _ := h.rateLimiter.Allow(r.Context(), "login:"+ip, 10, time.Minute)
 		if !allowed {
 			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many login attempts. Please try again later.", nil, nil)
@@ -167,15 +192,21 @@ type refreshPayload struct {
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	refreshToken := ""
+	usedCookie := false
 	var req refreshPayload
 	if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.RefreshToken != "" {
 		refreshToken = req.RefreshToken
-	} else if cookie, err := r.Cookie("aibos_refresh_token"); err == nil {
+	} else if cookie, err := r.Cookie(httpserver.RefreshCookieName); err == nil && cookie.Value != "" {
 		refreshToken = cookie.Value
+		usedCookie = true
 	}
 
 	if refreshToken == "" {
 		httpserver.RespondError(w, r, http.StatusUnauthorized, "missing_refresh_token", "Refresh token is missing", nil, nil)
+		return
+	}
+	if usedCookie && !httpserver.ValidateCSRF(r) {
+		httpserver.RespondError(w, r, http.StatusForbidden, "csrf_invalid", "Missing or invalid CSRF token", nil, nil)
 		return
 	}
 
@@ -221,6 +252,14 @@ type verifyEmailPayload struct {
 }
 
 func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	if h.rateLimiter != nil {
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "verify-email:"+clientIP(r), 10, time.Minute)
+		if !allowed {
+			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many verification attempts. Please try again later.", nil, nil)
+			return
+		}
+	}
+
 	var req verifyEmailPayload
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" {
 		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "Verification token is required", nil, nil)
@@ -241,11 +280,50 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "Email verified successfully"})
 }
 
+func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	if h.rateLimiter != nil {
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "resend-verification:"+user.ID, 5, time.Minute)
+		if !allowed {
+			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many verification email requests. Please try again later.", nil, nil)
+			return
+		}
+	}
+
+	meta := RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+	if err := h.identityService.ResendVerification(r.Context(), user.ID, meta); err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			httpserver.RespondError(w, r, http.StatusNotFound, "user_not_found", "User record not found", nil, nil)
+			return
+		}
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to resend verification email", nil, nil)
+		return
+	}
+
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "If your email is not yet verified, a verification link has been sent"})
+}
+
 type forgotPasswordPayload struct {
 	Email string `json:"email"`
 }
 
 func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	if h.rateLimiter != nil {
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "forgot-password:"+clientIP(r), 10, time.Minute)
+		if !allowed {
+			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many password reset requests. Please try again later.", nil, nil)
+			return
+		}
+	}
+
 	var req forgotPasswordPayload
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Email == "" {
 		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "Email is required", nil, nil)
@@ -271,6 +349,14 @@ type resetPasswordPayload struct {
 }
 
 func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	if h.rateLimiter != nil {
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "reset-password:"+clientIP(r), 10, time.Minute)
+		if !allowed {
+			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many password reset attempts. Please try again later.", nil, nil)
+			return
+		}
+	}
+
 	var req resetPasswordPayload
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" || req.NewPassword == "" {
 		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "Token and newPassword are required", nil, nil)
@@ -482,7 +568,7 @@ func (h *Handler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) setSessionCookies(w http.ResponseWriter, tokens *AuthTokens) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     "aibos_access_token",
+		Name:     httpserver.AccessCookieName,
 		Value:    tokens.AccessToken,
 		Path:     "/",
 		Expires:  time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second),
@@ -493,7 +579,7 @@ func (h *Handler) setSessionCookies(w http.ResponseWriter, tokens *AuthTokens) {
 
 	if tokens.RefreshToken != "" {
 		http.SetCookie(w, &http.Cookie{
-			Name:     "aibos_refresh_token",
+			Name:     httpserver.RefreshCookieName,
 			Value:    tokens.RefreshToken,
 			Path:     "/api/v1/auth",
 			Expires:  time.Now().Add(7 * 24 * time.Hour),
@@ -502,26 +588,64 @@ func (h *Handler) setSessionCookies(w http.ResponseWriter, tokens *AuthTokens) {
 			SameSite: http.SameSiteStrictMode,
 		})
 	}
+
+	if csrfToken, err := security.GenerateRandomToken(32); err == nil {
+		h.setCSRFCookie(w, csrfToken)
+	}
+}
+
+func (h *Handler) setCSRFCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     httpserver.CSRFCookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  time.Now().Add(7 * 24 * time.Hour),
+		HttpOnly: false,
+		Secure:   h.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+	w.Header().Set(httpserver.CSRFHeaderName, token)
 }
 
 func (h *Handler) clearSessionCookies(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     "aibos_access_token",
+		Name:     httpserver.AccessCookieName,
 		Value:    "",
 		Path:     "/",
 		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   h.isProduction,
 		SameSite: http.SameSiteLaxMode,
 	})
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     "aibos_refresh_token",
+		Name:     httpserver.RefreshCookieName,
 		Value:    "",
 		Path:     "/api/v1/auth",
 		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   h.isProduction,
 		SameSite: http.SameSiteStrictMode,
 	})
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     httpserver.CSRFCookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
+		HttpOnly: false,
+		Secure:   h.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }

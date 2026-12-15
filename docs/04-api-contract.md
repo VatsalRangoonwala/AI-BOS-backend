@@ -51,11 +51,13 @@ Both return the effective request ID in `X-Request-Id` and the JSON envelope. `/
 ### Identity and business
 
 ```text
+GET    /auth/csrf
 POST   /auth/register
 POST   /auth/login
 POST   /auth/logout
 POST   /auth/refresh
 POST   /auth/verify-email
+POST   /auth/resend-verification
 POST   /auth/forgot-password
 POST   /auth/reset-password
 POST   /auth/change-password
@@ -168,7 +170,7 @@ POST   /webhooks/razorpay
 
 ## Authentication contract
 
-Use secure cookies for browser refresh sessions. Access tokens may be short-lived JWTs or a server-side session token; the choice must be consistent with the frontend. Do not put refresh tokens in localStorage. Include the active business ID in a trusted server-side session/context, or require it as a path/header value and authorize it against membership every time.
+Use secure cookies (`aibos_access_token` `SameSite=Lax`, `aibos_refresh_token` `SameSite=Strict`) for browser sessions, or short-lived Bearer JWTs (`Authorization: Bearer ...`) for API clients. Do not put refresh tokens in localStorage. Cookie-authenticated mutating requests (`POST`, `PUT`, `PATCH`, `DELETE` without an explicit `Authorization: Bearer` header) require double-submit CSRF protection: send `X-CSRF-Token` matching the `aibos_csrf_token` cookie issued on `GET /auth/csrf`, `/auth/register`, `/auth/login`, or `/auth/refresh`. Include the active business ID in the URL path and authorize it against membership every time.
 
 ## SSE assistant contract
 

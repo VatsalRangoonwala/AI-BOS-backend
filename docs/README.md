@@ -10,17 +10,18 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | --- | --- |
 | Product scope | Drafted from `AI-BOS.md` |
 | Architecture | Implemented |
-| Database model | Implemented (Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, Invoices/Files, Payments/Allocations/Reminders, and Analytics/Notifications/Deliveries migrations) |
+| Database model | Implemented (Migrations `00001`–`00012`: Foundation, Identity/Tenancy, Customers/Catalog/Inventory, Orders/Idempotency/Outbox, Invoices/Files, Payments/Allocations/Reminders, Analytics/Notifications/Deliveries, AI Assistant, Plans/Subscriptions, and Support/Contact) |
 | Backend foundation | Implemented |
-| REST contract | OpenAPI 3.1: Health, readiness, auth, identity, businesses, members, customers, catalog, inventory, orders, invoices, payments & reminders, dashboard/analytics, notifications & preferences, deliveries & outbox replay APIs implemented |
-| Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, RBAC, tenant isolation, rate limiting, audit logs) |
+| REST contract | OpenAPI 3.1: Health, readiness, auth (with CSRF double-submit & verification resend), `/me` profile & sessions, businesses, members, customers, catalog, inventory, orders, invoices & presigned PDF URLs, payments & reminders, dashboard/analytics, notifications & preferences, deliveries & outbox replay, AI assistant, plans/subscriptions/webhooks, support tickets & contact APIs |
+| Identity & Tenancy | Implemented (Argon2id, rotating refresh tokens, CSRF double-submit cookie protection on cookie mutations, verification/reset email dispatch via Resend/noop async mailer, RBAC, tenant isolation, rate limiting, audit logs) |
 | Customers & Catalog | Implemented (CRUD, search, archiving, SKU uniqueness, inventory balances, stock movements, idempotency, live customer ledger) |
 | Orders | Implemented (Draft/pending/confirmed/processing/completed/cancelled, atomic stock reservation/deduction/release, `Idempotency-Key`, `If-Match`, audit & outbox events) |
-| Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF file metadata, share tracking) |
+| Invoices & PDFs | Implemented (Draft/sent/partially_paid/paid/overdue/cancelled, sequential numbering on issue, standalone stock deduction/void restore, order linking, pure-Go PDF stream, outbox PDF upload to S3-compatible private object storage + SigV4 presigned URLs, share tracking) |
 | Payments & Reminders | Implemented (Manual payments, multi-invoice allocations, `Idempotency-Key`, `If-Match`, server-updated invoice/order payment status, live customer ledger, overdue sync, scheduled/immediate payment reminders) |
 | Analytics & Notifications | Implemented (Dashboard summary, sales/inventory/customer analytics with Redis versioned caching, low-stock/order/payment/overdue/invite notifications, preferences & WhatsApp opt-in, Resend/WhatsApp Cloud provider adapters, masked delivery logs, outbox dead-letter visibility & replay) |
 | AI assistant | Implemented (Conversations & SSE streaming, dual provider support behind `AI_PROVIDER=gemini|openai` defaulting to Gemini with OpenAI Responses + deterministic local fallback, 7 read tools, 5 write tools with expiring single-use confirmations & version checks, quotas/telemetry/circuit breaker, RBAC & prompt-injection safeguards, evaluation suite) |
 | Plans & Razorpay | Implemented (DB-configured `plans`, `subscriptions`, `usage_counters`, `webhook_events`; Razorpay checkout/cancel APIs, raw-body HMAC webhook verification with duplicate & out-of-order protection, worker reconciliation, and live entitlement/quota enforcement across invoices, team seats, WhatsApp, and AI assistant) |
+| Support & Contact | Implemented (Workspace support tickets and rate-limited public contact inquiry intake) |
 | Operations | Containerized & healthy |
 
 ## Reading order

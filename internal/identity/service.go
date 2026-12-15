@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,6 +14,43 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/security"
 	"github.com/google/uuid"
 )
+
+// UserStore defines identity persistence operations required by Service.
+type UserStore interface {
+	CreateUser(ctx context.Context, user *User) error
+	GetUserByEmail(ctx context.Context, email string) (*User, error)
+	GetUserByID(ctx context.Context, id string) (*User, error)
+	UpdatePassword(ctx context.Context, userID string, passwordHash string) error
+	UpdateUserProfile(ctx context.Context, userID, fullName string, mobile *string, mobileProvided bool) (*User, error)
+	SetEmailVerified(ctx context.Context, userID string) error
+	CreateRefreshSession(ctx context.Context, session *RefreshSession) error
+	GetRefreshSession(ctx context.Context, tokenHash string) (*RefreshSession, error)
+	RevokeRefreshSession(ctx context.Context, tokenHash string) error
+	RevokeAllUserSessions(ctx context.Context, userID string) error
+	ListActiveSessions(ctx context.Context, userID, currentTokenHash string) ([]SessionSummary, error)
+	RevokeSessionByID(ctx context.Context, userID, sessionID string) error
+	RevokeOtherUserSessions(ctx context.Context, userID, keepTokenHash string) (int64, error)
+	CreateAuthToken(ctx context.Context, token *AuthToken) error
+	ConsumeAuthToken(ctx context.Context, tokenHash, tokenType string) (*AuthToken, error)
+}
+
+// BusinessProvisioner creates an initial business tenant during registration.
+type BusinessProvisioner interface {
+	CreateBusinessWithMember(ctx context.Context, biz *businesses.Business, userID string) error
+}
+
+// AuthEmailSender delivers verification and password reset emails asynchronously.
+type AuthEmailSender interface {
+	SendVerificationEmail(ctx context.Context, toEmail, fullName, verifyURL string) error
+	SendPasswordResetEmail(ctx context.Context, toEmail, fullName, resetURL string) error
+}
+
+// ServiceOptions configures optional identity service dependencies.
+type ServiceOptions struct {
+	EmailSender AuthEmailSender
+	FrontendURL string
+	Logger      *slog.Logger
+}
 
 type RegisterInput struct {
 	Email        string
@@ -33,21 +72,25 @@ type RequestMeta struct {
 }
 
 type Service struct {
-	userRepo     *Repository
-	businessRepo *businesses.Repository
+	userRepo     UserStore
+	businessRepo BusinessProvisioner
 	auditLogger  audit.Logger
+	emailSender  AuthEmailSender
+	frontendURL  string
+	logger       *slog.Logger
 	jwtSecret    []byte
 	tokenTTL     time.Duration
 	sessionTTL   time.Duration
 }
 
 func NewService(
-	userRepo *Repository,
-	businessRepo *businesses.Repository,
+	userRepo UserStore,
+	businessRepo BusinessProvisioner,
 	auditLogger audit.Logger,
 	jwtSecret []byte,
 	tokenTTL time.Duration,
 	sessionTTL time.Duration,
+	opts ...ServiceOptions,
 ) *Service {
 	if tokenTTL <= 0 {
 		tokenTTL = 15 * time.Minute
@@ -55,10 +98,25 @@ func NewService(
 	if sessionTTL <= 0 {
 		sessionTTL = 7 * 24 * time.Hour
 	}
+	var cfg ServiceOptions
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	frontendURL := strings.TrimRight(strings.TrimSpace(cfg.FrontendURL), "/")
+	if frontendURL == "" {
+		frontendURL = "http://localhost:3000"
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		userRepo:     userRepo,
 		businessRepo: businessRepo,
 		auditLogger:  auditLogger,
+		emailSender:  cfg.EmailSender,
+		frontendURL:  frontendURL,
+		logger:       logger,
 		jwtSecret:    jwtSecret,
 		tokenTTL:     tokenTTL,
 		sessionTTL:   sessionTTL,
@@ -139,6 +197,12 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, meta Reques
 	accessToken, err := security.GenerateAccessToken(user.ID, user.Email, s.jwtSecret, s.tokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("generate access token: %w", err)
+	}
+
+	if verifyToken, tokenErr := s.issueVerificationToken(ctx, user.ID); tokenErr != nil {
+		s.logger.Warn("issue verification token on register failed", "userId", user.ID)
+	} else {
+		s.sendVerificationEmail(ctx, user, verifyToken)
 	}
 
 	if s.auditLogger != nil {
@@ -342,6 +406,36 @@ func (s *Service) VerifyEmail(ctx context.Context, token string, meta RequestMet
 	return nil
 }
 
+// ResendVerification generates a fresh email verification token and enqueues delivery if unverified.
+func (s *Service) ResendVerification(ctx context.Context, userID string, meta RequestMeta) error {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user.VerifiedAt != nil {
+		return nil
+	}
+	rawToken, err := s.issueVerificationToken(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	s.sendVerificationEmail(ctx, user, rawToken)
+
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &user.ID,
+			Action:        "email.verification_resent",
+			AggregateType: "user",
+			AggregateID:   &user.ID,
+			Metadata:      map[string]any{},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+	return nil
+}
+
 func (s *Service) ForgotPassword(ctx context.Context, email string, meta RequestMeta) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	user, err := s.userRepo.GetUserByEmail(ctx, email)
@@ -366,7 +460,55 @@ func (s *Service) ForgotPassword(ctx context.Context, email string, meta Request
 		return "", fmt.Errorf("store reset token: %w", err)
 	}
 
+	if s.emailSender != nil {
+		resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.frontendURL, url.QueryEscape(rawToken))
+		if sendErr := s.emailSender.SendPasswordResetEmail(ctx, user.Email, user.FullName, resetURL); sendErr != nil {
+			s.logger.Warn("enqueue password reset email failed", "userId", user.ID)
+		}
+	}
+
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &user.ID,
+			Action:        "password.reset_requested",
+			AggregateType: "user",
+			AggregateID:   &user.ID,
+			Metadata:      map[string]any{},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+
 	return rawToken, nil
+}
+
+func (s *Service) issueVerificationToken(ctx context.Context, userID string) (string, error) {
+	rawToken, err := security.GenerateRandomToken(32)
+	if err != nil {
+		return "", fmt.Errorf("generate verification token: %w", err)
+	}
+	authToken := &AuthToken{
+		ID:        uuid.NewString(),
+		UserID:    userID,
+		TokenHash: security.HashToken(rawToken),
+		TokenType: "email_verification",
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	}
+	if err := s.userRepo.CreateAuthToken(ctx, authToken); err != nil {
+		return "", fmt.Errorf("store verification token: %w", err)
+	}
+	return rawToken, nil
+}
+
+func (s *Service) sendVerificationEmail(ctx context.Context, user *User, rawToken string) {
+	if s.emailSender == nil || user == nil || rawToken == "" {
+		return
+	}
+	verifyURL := fmt.Sprintf("%s/verify-email?token=%s", s.frontendURL, url.QueryEscape(rawToken))
+	if err := s.emailSender.SendVerificationEmail(ctx, user.Email, user.FullName, verifyURL); err != nil {
+		s.logger.Warn("enqueue verification email failed", "userId", user.ID)
+	}
 }
 
 func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, meta RequestMeta) error {

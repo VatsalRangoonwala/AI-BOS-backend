@@ -50,8 +50,8 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 	router.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.FrontendOrigins,
 		AllowedMethods:   []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Business-ID", requestIDHeader},
-		ExposedHeaders:   []string{requestIDHeader},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Business-ID", CSRFHeaderName, requestIDHeader},
+		ExposedHeaders:   []string{requestIDHeader, CSRFHeaderName},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -85,12 +85,14 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 				api.Group(func(meRouter chi.Router) {
 					meRouter.Use(Authenticate(cfg.JWTSecret))
 					meRouter.Use(RequireAuth)
+					meRouter.Use(RequireCSRFForCookies)
 					meRouter.Mount("/me", dependencies.MeRouter)
 				})
 			} else if dependencies.Me != nil {
 				api.Group(func(meRouter chi.Router) {
 					meRouter.Use(Authenticate(cfg.JWTSecret))
 					meRouter.Use(RequireAuth)
+					meRouter.Use(RequireCSRFForCookies)
 					meRouter.Get("/me", dependencies.Me)
 				})
 			}

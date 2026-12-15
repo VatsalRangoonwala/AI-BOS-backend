@@ -8,6 +8,18 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 )
 
+// Store defines business and membership persistence operations required by Service.
+type Store interface {
+	CreateBusinessWithMember(ctx context.Context, biz *Business, userID string) error
+	GetBusinessByID(ctx context.Context, businessID string, callerUserID string) (*Business, string, error)
+	UpdateBusiness(ctx context.Context, businessID string, callerUserID string, input UpdateBusinessInput) (*Business, error)
+	ListBusinessesForUser(ctx context.Context, userID string) ([]UserBusinessSummary, error)
+	ListMembers(ctx context.Context, businessID string, callerUserID string) ([]MemberDetail, error)
+	InviteMember(ctx context.Context, businessID string, callerUserID string, inviteeEmail string, role string) (*MemberDetail, error)
+	UpdateMember(ctx context.Context, businessID string, callerUserID string, memberID string, newRole, newStatus *string) (*MemberDetail, error)
+	RemoveMember(ctx context.Context, businessID string, callerUserID string, memberID string) error
+}
+
 type TeamEntitlementChecker interface {
 	CheckTeamInviteAllowed(ctx context.Context, businessID string) error
 }
@@ -29,12 +41,12 @@ type CreateBusinessInput struct {
 }
 
 type Service struct {
-	repo         *Repository
+	repo         Store
 	auditLogger  audit.Logger
 	entitlements TeamEntitlementChecker
 }
 
-func NewService(repo *Repository, auditLogger audit.Logger, entitlements ...TeamEntitlementChecker) *Service {
+func NewService(repo Store, auditLogger audit.Logger, entitlements ...TeamEntitlementChecker) *Service {
 	var ent TeamEntitlementChecker
 	if len(entitlements) > 0 {
 		ent = entitlements[0]
