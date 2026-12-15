@@ -83,6 +83,25 @@ paths:
                       postgres: unavailable
                       redis: ok
 
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Export Prometheus runtime and application metrics
+      description: "Returns Prometheus v0.0.4 text exposition metrics when `METRICS_ENABLED=true`. Requires `Authorization: Bearer <METRICS_TOKEN>` when `METRICS_TOKEN` is configured."
+      security: []
+      responses:
+        "200":
+          description: Prometheus metrics payload.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
   /api/v1/auth/csrf:
     get:
       operationId: getCsrfToken

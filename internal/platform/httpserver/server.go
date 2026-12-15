@@ -50,19 +50,22 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 	router.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.FrontendOrigins,
 		AllowedMethods:   []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Business-ID", CSRFHeaderName, requestIDHeader},
-		ExposedHeaders:   []string{requestIDHeader, CSRFHeaderName},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Business-ID", CSRFHeaderName, requestIDHeader, "traceparent"},
+		ExposedHeaders:   []string{requestIDHeader, CSRFHeaderName, "traceparent"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
 	router.Use(bodyLimitMiddleware(cfg.MaxBodyBytes))
+	router.Use(tracingMiddleware(hooks.Tracer))
 	router.Use(accessLogMiddleware(logger, hooks.Metrics))
 	router.Use(recoveryMiddleware(logger))
-	router.Use(tracingMiddleware(hooks.Tracer))
 	router.Use(routeTimeoutMiddleware(cfg.RequestTimeout, cfg.StreamTimeout))
 
 	router.Get("/healthz", healthHandler)
 	router.Get("/readyz", readinessHandler(dependencies, hooks.Metrics, logger))
+	if dependencies.Metrics != nil {
+		router.Get("/metrics", metricsHandler(dependencies.Metrics, dependencies.MetricsToken))
+	}
 
 	if dependencies.Identity != nil || dependencies.Businesses != nil || dependencies.Plans != nil || dependencies.Webhooks != nil || dependencies.Contact != nil || dependencies.Me != nil || dependencies.MeRouter != nil {
 		router.Route("/api/v1", func(api chi.Router) {

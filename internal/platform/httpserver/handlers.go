@@ -2,8 +2,10 @@ package httpserver
 
 import (
 	"context"
+	"crypto/subtle"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
@@ -15,15 +17,17 @@ type HealthChecker interface {
 }
 
 type Dependencies struct {
-	Postgres   HealthChecker
-	Redis      HealthChecker
-	Identity   chi.Router
-	Businesses chi.Router
-	Plans      chi.Router
-	Webhooks   chi.Router
-	Contact    chi.Router
-	Me         http.HandlerFunc
-	MeRouter   chi.Router
+	Postgres     HealthChecker
+	Redis        HealthChecker
+	Metrics      http.Handler
+	MetricsToken string
+	Identity     chi.Router
+	Businesses   chi.Router
+	Plans        chi.Router
+	Webhooks     chi.Router
+	Contact      chi.Router
+	Me           http.HandlerFunc
+	MeRouter     chi.Router
 }
 
 type healthData struct {
@@ -113,5 +117,23 @@ func readinessHandler(dependencies Dependencies, metrics observability.Metrics, 
 			Status:       "ready",
 			Dependencies: statuses,
 		})
+	}
+}
+
+func metricsHandler(handler http.Handler, bearerToken string) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if bearerToken != "" {
+			authHeader := request.Header.Get("Authorization")
+			if !strings.HasPrefix(authHeader, "Bearer ") {
+				writeError(response, request, http.StatusUnauthorized, "unauthorized", "Authentication is required", nil)
+				return
+			}
+			supplied := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			if len(supplied) != len(bearerToken) || subtle.ConstantTimeCompare([]byte(supplied), []byte(bearerToken)) != 1 {
+				writeError(response, request, http.StatusUnauthorized, "unauthorized", "Authentication is required", nil)
+				return
+			}
+		}
+		handler.ServeHTTP(response, request)
 	}
 }

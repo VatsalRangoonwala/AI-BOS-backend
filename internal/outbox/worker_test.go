@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/outbox"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
 )
 
 type fakeStore struct {
@@ -124,5 +126,57 @@ func TestBackoffDuration(t *testing.T) {
 	}
 	if got := outbox.BackoffDuration(20, base); got != 15*time.Minute {
 		t.Fatalf("attempt 20 = %v, want 15m cap", got)
+	}
+}
+
+func TestWorkerWithMetricsAndTracer(t *testing.T) {
+	t.Parallel()
+
+	reg := observability.NewRegistry()
+	tracer := observability.NewW3CTracer()
+	store := &fakeStore{
+		events: []outbox.Event{
+			{ID: "ev-ok", BusinessID: "b1", AggregateID: "inv-1", EventType: "invoice.issued", Attempts: 1},
+			{ID: "ev-fail", BusinessID: "b1", AggregateID: "inv-2", EventType: "payment_reminder.requested", Attempts: 1},
+			{ID: "ev-unhandled", BusinessID: "b1", AggregateID: "ord-1", EventType: "order.confirmed", Attempts: 1},
+		},
+	}
+
+	var handlerTraceID string
+	w := outbox.NewWorker(
+		store,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		outbox.WithMaxAttempts(3),
+		outbox.WithMetrics(reg),
+		outbox.WithTracer(tracer),
+	)
+	w.Register("invoice.issued", func(ctx context.Context, _ outbox.Event) error {
+		handlerTraceID = observability.TraceIDFromContext(ctx)
+		return nil
+	})
+	w.Register("payment_reminder.requested", func(_ context.Context, _ outbox.Event) error {
+		return errors.New("provider timeout")
+	})
+
+	processed, err := w.ProcessOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ProcessOnce error: %v", err)
+	}
+	if processed != 2 {
+		t.Fatalf("processed = %d, want 2", processed)
+	}
+	if len(handlerTraceID) != 32 {
+		t.Fatalf("expected 32-hex trace ID inside outbox handler, got %q", handlerTraceID)
+	}
+
+	rendered := reg.Render("worker")
+	for _, want := range []string{
+		`aibos_outbox_events_total{event_type="invoice.issued",outcome="processed"} 1`,
+		`aibos_outbox_events_total{event_type="payment_reminder.requested",outcome="retried"} 1`,
+		`aibos_outbox_events_total{event_type="order.confirmed",outcome="unhandled"} 1`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing outbox metric %q in:\n%s", want, rendered)
+		}
 	}
 }

@@ -39,8 +39,13 @@ func securityHeadersMiddleware(production bool) func(http.Handler) http.Handler 
 }
 
 func accessLogMiddleware(logger *slog.Logger, metrics observability.Metrics) func(http.Handler) http.Handler {
+	inFlight, hasInFlight := metrics.(observability.InFlightObserver)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			if hasInFlight {
+				inFlight.IncHTTPInFlight()
+				defer inFlight.DecHTTPInFlight()
+			}
 			startedAt := time.Now()
 			wrapped := chimiddleware.NewWrapResponseWriter(response, request.ProtoMajor)
 			next.ServeHTTP(wrapped, request)
@@ -89,8 +94,12 @@ func recoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 func tracingMiddleware(tracer observability.Tracer) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			ctx, span := tracer.Start(request.Context(), "http.request")
+			ctx := observability.WithIncomingTraceparent(request.Context(), request.Header.Get("traceparent"))
+			ctx, span := tracer.Start(ctx, "http.request")
 			defer span.End()
+			if tp := observability.TraceparentFromContext(ctx); tp != "" {
+				response.Header().Set("traceparent", tp)
+			}
 			next.ServeHTTP(response, request.WithContext(ctx))
 		})
 	}

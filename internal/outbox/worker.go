@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/observability"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -135,9 +136,40 @@ func (s *PostgresStore) MarkFailed(ctx context.Context, eventID string, _ int, l
 	return nil
 }
 
+// Metrics receives outbox processing counts and duration observations.
+type Metrics interface {
+	ObserveOutboxEvent(eventType, outcome string, duration time.Duration)
+}
+
+// QueueStats captures point-in-time outbox queue depth and age.
+type QueueStats struct {
+	Pending             int64
+	Processing          int64
+	DeadLetter          int64
+	OldestPendingAgeSec float64
+}
+
+// GetQueueStats returns current pending, processing, dead-letter counts and oldest pending event age.
+func (s *PostgresStore) GetQueueStats(ctx context.Context) (QueueStats, error) {
+	var stats QueueStats
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'pending') AS pending_count,
+			COUNT(*) FILTER (WHERE status = 'processing') AS processing_count,
+			COUNT(*) FILTER (WHERE status = 'dead_letter') AS dead_letter_count,
+			COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'pending'))), 0)::double precision
+		FROM outbox_events
+	`).Scan(&stats.Pending, &stats.Processing, &stats.DeadLetter, &stats.OldestPendingAgeSec); err != nil {
+		return QueueStats{}, fmt.Errorf("query outbox queue stats: %w", err)
+	}
+	return stats, nil
+}
+
 type Worker struct {
 	store            Store
 	logger           *slog.Logger
+	metrics          Metrics
+	tracer           observability.Tracer
 	mu               sync.RWMutex
 	handlers         map[string]HandlerFunc
 	batchSize        int
@@ -181,6 +213,20 @@ func WithStaleLockTimeout(d time.Duration) Option {
 	}
 }
 
+func WithMetrics(m Metrics) Option {
+	return func(w *Worker) {
+		w.metrics = m
+	}
+}
+
+func WithTracer(t observability.Tracer) Option {
+	return func(w *Worker) {
+		if t != nil {
+			w.tracer = t
+		}
+	}
+}
+
 func NewWorker(store Store, logger *slog.Logger, opts ...Option) *Worker {
 	if logger == nil {
 		logger = slog.Default()
@@ -188,6 +234,7 @@ func NewWorker(store Store, logger *slog.Logger, opts ...Option) *Worker {
 	w := &Worker{
 		store:            store,
 		logger:           logger,
+		tracer:           observability.NoopTracer{},
 		handlers:         make(map[string]HandlerFunc),
 		batchSize:        defaultBatchSize,
 		maxAttempts:      defaultMaxAttempts,
@@ -222,22 +269,38 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 
 	processed := 0
 	for _, ev := range events {
+		started := time.Now()
+		evCtx, span := w.tracer.Start(ctx, "outbox.event")
+
 		handler, ok := w.handlerFor(ev.EventType)
 		if !ok {
-			if err := w.store.MarkProcessed(ctx, ev.ID); err != nil {
+			if err := w.store.MarkProcessed(evCtx, ev.ID); err != nil {
+				span.RecordError(err)
+				span.End()
 				return processed, err
 			}
+			w.observeEvent(ev.EventType, "unhandled", time.Since(started))
+			span.End()
 			processed++
 			continue
 		}
 
-		if err := handler(ctx, ev); err != nil {
+		if err := handler(evCtx, ev); err != nil {
+			span.RecordError(err)
 			deadLetter := ev.Attempts >= w.maxAttempts
 			nextAt := w.nowFn().Add(BackoffDuration(ev.Attempts, w.baseBackoff))
-			if markErr := w.store.MarkFailed(ctx, ev.ID, ev.Attempts, err.Error(), nextAt, deadLetter); markErr != nil {
+			if markErr := w.store.MarkFailed(evCtx, ev.ID, ev.Attempts, err.Error(), nextAt, deadLetter); markErr != nil {
+				span.RecordError(markErr)
+				span.End()
 				return processed, markErr
 			}
-			w.logger.Warn("outbox event handler failed",
+			outcome := "retried"
+			if deadLetter {
+				outcome = "dead_letter"
+			}
+			w.observeEvent(ev.EventType, outcome, time.Since(started))
+			span.End()
+			w.logger.WarnContext(evCtx, "outbox event handler failed",
 				"eventId", ev.ID,
 				"businessId", ev.BusinessID,
 				"aggregateType", ev.AggregateType,
@@ -249,12 +312,22 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 			continue
 		}
 
-		if err := w.store.MarkProcessed(ctx, ev.ID); err != nil {
+		if err := w.store.MarkProcessed(evCtx, ev.ID); err != nil {
+			span.RecordError(err)
+			span.End()
 			return processed, err
 		}
+		w.observeEvent(ev.EventType, "processed", time.Since(started))
+		span.End()
 		processed++
 	}
 	return processed, nil
+}
+
+func (w *Worker) observeEvent(eventType, outcome string, duration time.Duration) {
+	if w.metrics != nil {
+		w.metrics.ObserveOutboxEvent(eventType, outcome, duration)
+	}
 }
 
 func (w *Worker) Run(ctx context.Context, pollInterval time.Duration) {

@@ -20,17 +20,24 @@ const (
 )
 
 type Config struct {
-	App          AppConfig
-	HTTP         HTTPConfig
-	Postgres     PostgresConfig
-	Redis        RedisConfig
-	Worker       WorkerConfig
-	Auth         AuthConfig
-	Analytics    AnalyticsConfig
-	Notification NotificationConfig
-	AI           AIConfig
-	Razorpay     RazorpayConfig
-	Storage      StorageConfig
+	App           AppConfig
+	HTTP          HTTPConfig
+	Postgres      PostgresConfig
+	Redis         RedisConfig
+	Worker        WorkerConfig
+	Auth          AuthConfig
+	Analytics     AnalyticsConfig
+	Notification  NotificationConfig
+	AI            AIConfig
+	Razorpay      RazorpayConfig
+	Storage       StorageConfig
+	Observability ObservabilityConfig
+}
+
+type ObservabilityConfig struct {
+	MetricsEnabled    bool
+	MetricsToken      string
+	WorkerMetricsAddr string
 }
 
 type StorageConfig struct {
@@ -157,7 +164,9 @@ type RedisConfig struct {
 }
 
 type WorkerConfig struct {
-	HealthInterval time.Duration
+	HealthInterval   time.Duration
+	CleanupInterval  time.Duration
+	CleanupBatchSize int
 }
 
 type LookupFunc func(string) (string, bool)
@@ -243,7 +252,9 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			HealthTimeout: parseDuration(lookup, "REDIS_HEALTH_TIMEOUT", "2s", &validationErrors),
 		},
 		Worker: WorkerConfig{
-			HealthInterval: parseDuration(lookup, "WORKER_HEALTH_INTERVAL", "30s", &validationErrors),
+			HealthInterval:   parseDuration(lookup, "WORKER_HEALTH_INTERVAL", "30s", &validationErrors),
+			CleanupInterval:  parseDuration(lookup, "WORKER_CLEANUP_INTERVAL", "15m", &validationErrors),
+			CleanupBatchSize: int(parseInt32(lookup, "WORKER_CLEANUP_BATCH_SIZE", 500, &validationErrors)),
 		},
 		Auth: AuthConfig{
 			JWTSecret:       []byte(jwtSecretValue),
@@ -307,6 +318,11 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			PremiumPlanID:     valueOrDefault(lookup, "RAZORPAY_PREMIUM_PLAN_ID", ""),
 		},
 		Storage: loadStorageConfig(lookup, &validationErrors),
+		Observability: ObservabilityConfig{
+			MetricsEnabled:    parseBool(lookup, "METRICS_ENABLED", true, &validationErrors),
+			MetricsToken:      valueOrDefault(lookup, "METRICS_TOKEN", ""),
+			WorkerMetricsAddr: valueOrDefault(lookup, "WORKER_METRICS_ADDR", ""),
+		},
 	}
 
 	validate(&cfg, &validationErrors)
@@ -387,6 +403,19 @@ func parseInt64(lookup LookupFunc, key string, fallback int64, validationErrors 
 	return parsed
 }
 
+func parseBool(lookup LookupFunc, key string, fallback bool, validationErrors *[]error) bool {
+	value, ok := lookup(key)
+	if !ok || strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+	if err != nil {
+		*validationErrors = append(*validationErrors, fmt.Errorf("%s must be a valid boolean", key))
+		return fallback
+	}
+	return parsed
+}
+
 func parseOrigins(value string, environment Environment, validationErrors *[]error) []string {
 	if value == "" {
 		return nil
@@ -446,6 +475,10 @@ func validate(cfg *Config, validationErrors *[]error) {
 	positiveDuration("REDIS_WRITE_TIMEOUT", cfg.Redis.WriteTimeout, validationErrors)
 	positiveDuration("REDIS_HEALTH_TIMEOUT", cfg.Redis.HealthTimeout, validationErrors)
 	positiveDuration("WORKER_HEALTH_INTERVAL", cfg.Worker.HealthInterval, validationErrors)
+	positiveDuration("WORKER_CLEANUP_INTERVAL", cfg.Worker.CleanupInterval, validationErrors)
+	if cfg.Worker.CleanupBatchSize <= 0 || cfg.Worker.CleanupBatchSize > 10000 {
+		*validationErrors = append(*validationErrors, fmt.Errorf("WORKER_CLEANUP_BATCH_SIZE must be between 1 and 10000"))
+	}
 	positiveDuration("NOTIFICATION_HTTP_TIMEOUT", cfg.Notification.HTTPTimeout, validationErrors)
 	if cfg.Analytics.CacheTTL < 0 {
 		*validationErrors = append(*validationErrors, fmt.Errorf("ANALYTICS_CACHE_TTL must not be negative"))

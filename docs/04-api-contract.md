@@ -42,6 +42,7 @@ The unversioned operational endpoints are defined in `api/openapi.yaml` and requ
 ```text
 GET /healthz   # process liveness only
 GET /readyz    # PostgreSQL and Redis readiness
+GET /metrics   # Prometheus v0.0.4 metrics (optional Bearer METRICS_TOKEN)
 ```
 
 Both return the effective request ID in `X-Request-Id` and the JSON envelope. `/readyz` returns `503 dependency_unavailable` when either dependency fails its bounded health check. The response identifies dependency status without exposing connection errors, hosts, credentials, or other secrets.

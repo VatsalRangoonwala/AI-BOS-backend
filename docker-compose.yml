@@ -90,6 +90,8 @@ services:
       R2_BUCKET: ${R2_BUCKET:-}
       R2_ACCESS_KEY: ${R2_ACCESS_KEY:-}
       R2_SECRET_KEY: ${R2_SECRET_KEY:-}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "8080:8080"
     depends_on:
@@ -143,6 +145,11 @@ services:
       R2_BUCKET: ${R2_BUCKET:-}
       R2_ACCESS_KEY: ${R2_ACCESS_KEY:-}
       R2_SECRET_KEY: ${R2_SECRET_KEY:-}
+      WORKER_CLEANUP_INTERVAL: ${WORKER_CLEANUP_INTERVAL:-15m}
+      WORKER_CLEANUP_BATCH_SIZE: ${WORKER_CLEANUP_BATCH_SIZE:-500}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      WORKER_METRICS_ADDR: ${WORKER_METRICS_ADDR:-}
     depends_on:
       postgres:
         condition: service_healthy

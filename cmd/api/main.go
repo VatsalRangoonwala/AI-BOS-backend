@@ -213,6 +213,22 @@ func run(bootstrapLogger *slog.Logger) error {
 		cfg.App.Environment == config.EnvironmentProduction,
 	)
 
+	metricsRegistry := observability.NewRegistry()
+	metricsRegistry.RegisterPoolStats(func() observability.PoolStats {
+		st := database.RawPool().Stat()
+		return observability.PoolStats{
+			TotalConns:    st.TotalConns(),
+			AcquiredConns: st.AcquiredConns(),
+			IdleConns:     st.IdleConns(),
+			MaxConns:      st.MaxConns(),
+		}
+	})
+	tracer := observability.NewW3CTracer()
+	var metricsHandler http.Handler
+	if cfg.Observability.MetricsEnabled {
+		metricsHandler = metricsRegistry.HTTPHandler("api")
+	}
+
 	server := httpserver.New(httpserver.Config{
 		Addr:              cfg.HTTP.Addr,
 		FrontendOrigins:   cfg.HTTP.FrontendOrigins,
@@ -227,16 +243,21 @@ func run(bootstrapLogger *slog.Logger) error {
 		Production:        cfg.App.Environment == config.EnvironmentProduction,
 		JWTSecret:         cfg.Auth.JWTSecret,
 	}, logger, httpserver.Dependencies{
-		Postgres:   database,
-		Redis:      cache,
-		Identity:   identityHandler.Routes(cfg.Auth.JWTSecret),
-		Businesses: bizHandler.Routes(cfg.Auth.JWTSecret),
-		Plans:      subHandler.PublicPlanRoutes(),
-		Webhooks:   subHandler.WebhookRoutes(),
-		Contact:    supportHandler.ContactRoutes(),
-		Me:         http.HandlerFunc(identityHandler.GetMe),
-		MeRouter:   identityHandler.MeRoutes(),
-	}, observability.NoopHooks())
+		Postgres:     database,
+		Redis:        cache,
+		Metrics:      metricsHandler,
+		MetricsToken: cfg.Observability.MetricsToken,
+		Identity:     identityHandler.Routes(cfg.Auth.JWTSecret),
+		Businesses:   bizHandler.Routes(cfg.Auth.JWTSecret),
+		Plans:        subHandler.PublicPlanRoutes(),
+		Webhooks:     subHandler.WebhookRoutes(),
+		Contact:      supportHandler.ContactRoutes(),
+		Me:           http.HandlerFunc(identityHandler.GetMe),
+		MeRouter:     identityHandler.MeRoutes(),
+	}, observability.Hooks{
+		Metrics: metricsRegistry,
+		Tracer:  tracer,
+	})
 
 	logger.Info("api starting", "addr", cfg.HTTP.Addr)
 	if err := server.Run(ctx); err != nil {

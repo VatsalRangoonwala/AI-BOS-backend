@@ -101,6 +101,8 @@ The committed `.env.example` contains local-only values. The application does no
 | `REDIS_WRITE_TIMEOUT` | Redis write deadline | `2s` |
 | `REDIS_HEALTH_TIMEOUT` | Redis readiness deadline | `2s` |
 | `WORKER_HEALTH_INTERVAL` | Worker dependency-check interval | `30s` |
+| `WORKER_CLEANUP_INTERVAL`, `WORKER_CLEANUP_BATCH_SIZE` | Scheduled pruning of expired sessions/tokens/idempotency keys/files and stale AI confirmations | `15m`, `500` |
+| `METRICS_ENABLED`, `METRICS_TOKEN`, `WORKER_METRICS_ADDR` | Prometheus `/metrics` endpoint toggle, optional bearer auth, and optional worker metrics bind address | `true`, None, None |
 | `ANALYTICS_CACHE_TTL` | Redis read-through cache TTL for dashboard/analytics | `15s` |
 | `NOTIFICATION_HTTP_TIMEOUT` | HTTP timeout for Resend/WhatsApp API calls | `10s` |
 | `EMAIL_FROM` | Sender address for Resend email delivery | `AI-BOS <noreply@aibos.local>` |

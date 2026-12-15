@@ -289,6 +289,43 @@ func TestLoadFromValidatesStorageSettings(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesWorkerCleanupAndObservabilitySettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":                   "local",
+		"WORKER_CLEANUP_INTERVAL":   "10m",
+		"WORKER_CLEANUP_BATCH_SIZE": "250",
+		"METRICS_ENABLED":           "false",
+		"METRICS_TOKEN":             "metrics-secret-token",
+		"WORKER_METRICS_ADDR":       ":9091",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() observability/worker error = %v", err)
+	}
+	if cfg.Worker.CleanupInterval != 10*time.Minute || cfg.Worker.CleanupBatchSize != 250 {
+		t.Fatalf("unexpected worker config: %+v", cfg.Worker)
+	}
+	if cfg.Observability.MetricsEnabled || cfg.Observability.MetricsToken != "metrics-secret-token" || cfg.Observability.WorkerMetricsAddr != ":9091" {
+		t.Fatalf("unexpected observability config: %+v", cfg.Observability)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":                   "local",
+		"WORKER_CLEANUP_INTERVAL":   "0s",
+		"WORKER_CLEANUP_BATCH_SIZE": "0",
+		"METRICS_ENABLED":           "not-a-bool",
+	}))
+	if err == nil {
+		t.Fatal("expected validation error for invalid worker/observability values")
+	}
+	for _, want := range []string{"WORKER_CLEANUP_INTERVAL", "WORKER_CLEANUP_BATCH_SIZE", "METRICS_ENABLED"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

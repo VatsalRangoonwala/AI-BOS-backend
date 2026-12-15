@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,6 +191,67 @@ func TestCORSMiddlewareAllowsCSRFHeader(t *testing.T) {
 	}
 	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
 		t.Fatalf("Access-Control-Allow-Origin = %q", got)
+	}
+}
+
+func TestMetricsEndpointAndTraceparentMiddleware(t *testing.T) {
+	t.Parallel()
+
+	reg := observability.NewRegistry()
+	tracer := observability.NewW3CTracer()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	srv := New(Config{
+		Addr:              "127.0.0.1:0",
+		FrontendOrigins:   []string{"http://localhost:3000"},
+		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       time.Second,
+		WriteTimeout:      2 * time.Second,
+		IdleTimeout:       time.Second,
+		RequestTimeout:    time.Second,
+		ShutdownTimeout:   time.Second,
+		MaxBodyBytes:      1024,
+	}, logger, Dependencies{
+		Postgres:     fakeChecker(func(context.Context) error { return nil }),
+		Redis:        fakeChecker(func(context.Context) error { return nil }),
+		Metrics:      reg.HTTPHandler("api"),
+		MetricsToken: "scrape-secret-123",
+	}, observability.Hooks{
+		Metrics: reg,
+		Tracer:  tracer,
+	})
+
+	incomingTrace := "4bf92f3577b34da6a3ce929d0e0e4736"
+	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthReq.Header.Set("traceparent", "00-"+incomingTrace+"-00f067aa0ba902b7-01")
+	healthRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("/healthz status = %d", healthRec.Code)
+	}
+	if tp := healthRec.Header().Get("traceparent"); !strings.HasPrefix(tp, "00-"+incomingTrace+"-") {
+		t.Fatalf("traceparent header = %q, expected trace ID %s", tp, incomingTrace)
+	}
+
+	// Unauthenticated /metrics rejected when token is configured
+	unauthReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	unauthRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth /metrics status = %d, want 401", unauthRec.Code)
+	}
+
+	// Authenticated /metrics returns Prometheus text metrics including observed /healthz request
+	authReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	authReq.Header.Set("Authorization", "Bearer scrape-secret-123")
+	authRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("auth /metrics status = %d, want 200", authRec.Code)
+	}
+	body := authRec.Body.String()
+	if !strings.Contains(body, `aibos_http_requests_total{method="GET",route="/healthz",status="200"} 1`) {
+		t.Fatalf("expected /healthz request metric in:\n%s", body)
 	}
 }
 
