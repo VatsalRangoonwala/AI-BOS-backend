@@ -70,7 +70,7 @@ load-test-burst:
 
 compose-check:
 	docker compose -f docker-compose.yml config -q
-	PROXY_SITE_ADDRESS=api.example.com FRONTEND_ORIGINS=https://app.example.com DATABASE_URL="postgres://u:p@db:5432/aibos?sslmode=require" REDIS_URL="rediss://:p@redis:6379/0" JWT_SECRET=0123456789abcdef0123456789abcdef EMAIL_FROM="AI-BOS <noreply@example.com>" METRICS_TOKEN=metrics-token docker compose -f deploy/docker-compose.prod.yml config -q
+	PROXY_SITE_ADDRESS=api.example.com FRONTEND_ORIGINS=https://app.example.com DATABASE_URL="postgres://u:p@db:5432/aibos?sslmode=require" REDIS_URL="rediss://:p@redis:6379/0" JWT_SECRET=aibos-local-development-secret-key-32b-min EMAIL_FROM="AI-BOS <noreply@example.com>" METRICS_TOKEN=metrics-token docker compose -f deploy/docker-compose.prod.yml config -q
 
 backup-drill:
 	@drill_dir="$${TMPDIR:-/tmp}/aibos-backup-drill-$$$$"; \
