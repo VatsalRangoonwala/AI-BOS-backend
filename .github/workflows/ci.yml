@@ -30,6 +30,10 @@ jobs:
         run: make test
       - name: Build binaries
         run: make build
+      - name: Validate Compose and backup scripts
+        run: |
+          make compose-check
+          bash -n scripts/backup-postgres.sh scripts/restore-verify.sh
 
   contract:
     name: Validate OpenAPI

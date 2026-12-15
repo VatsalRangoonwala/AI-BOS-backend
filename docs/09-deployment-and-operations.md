@@ -12,24 +12,33 @@
 
 The initial VPS deployment can use Docker Compose with a reverse proxy, but database and Redis should be managed services as soon as the product handles real financial records.
 
+## Deployment manifests and tooling
+
+Reference deployment, edge proxy, monitoring, and backup-drill assets live in the repository:
+
+- Production Compose topology & env template: [deploy/docker-compose.prod.yml](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/docker-compose.prod.yml), [deploy/.env.prod.example](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/.env.prod.example)
+- Reverse proxy & SSE buffering rules: [deploy/Caddyfile](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/Caddyfile)
+- Prometheus scrape & alert rules: [deploy/monitoring/prometheus.yml](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/monitoring/prometheus.yml), [deploy/monitoring/alerts.yml](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/monitoring/alerts.yml)
+- PostgreSQL backup and ledger-verified restore drill scripts: [scripts/backup-postgres.sh](file:///media/drive/Vatsal/personal/AI-BOS-backend/scripts/backup-postgres.sh), [scripts/restore-verify.sh](file:///media/drive/Vatsal/personal/AI-BOS-backend/scripts/restore-verify.sh)
+
 ## Configuration and secrets
 
-Validate configuration at startup and fail fast on missing required values. Keep secrets in the deployment secret manager, not Git or images. Separate credentials by environment and provider. Rotate JWT signing keys, database passwords, Redis credentials, R2 keys, Razorpay secrets, messaging credentials, and OpenAI keys with a documented procedure.
+Validate configuration at startup (`internal/platform/config`) and fail fast on missing or unsafe values (`JWT_SECRET` >= 32 bytes, PostgreSQL TLS, `rediss://`, exact HTTPS `FRONTEND_ORIGINS` outside `local`/`test`). Keep secrets in the deployment secret manager, not Git or images. Rotate database passwords, Redis credentials, `JWT_SECRET`, `METRICS_TOKEN`, S3/R2 keys, Razorpay secrets, messaging credentials, and AI provider keys using [the credential rotation runbook](14-operational-runbooks.md).
 
-Typical configuration groups:
+Configuration groups read by `cmd/api` and `cmd/worker`:
 
 ```text
-APP_ENV, HTTP_ADDR, PUBLIC_API_URL, FRONTEND_ORIGINS
-DATABASE_URL, DB_POOL_MAX, DB_POOL_MIN
-REDIS_URL
-JWT_ISSUER, JWT_KEY_ID, JWT_SIGNING_KEY
-R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY, R2_SECRET_KEY
-AI_PROVIDER, AI_MODEL, GEMINI_API_KEY, GEMINI_MODEL, OPENAI_API_KEY, OPENAI_MODEL, AI_TIMEOUT, AI_STREAM_TIMEOUT, AI_MONTHLY_ACTION_LIMIT
+APP_ENV, LOG_LEVEL, HTTP_ADDR, FRONTEND_ORIGINS, HTTP_*_TIMEOUT, HTTP_MAX_BODY_BYTES
+DATABASE_URL, DB_POOL_MAX, DB_POOL_MIN, DB_*_TIMEOUT, DB_MAX_CONN_*
+REDIS_URL, REDIS_*_TIMEOUT
+JWT_SECRET, ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL
+STORAGE_PROVIDER, STORAGE_ENDPOINT, STORAGE_REGION, STORAGE_BUCKET, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, STORAGE_HTTP_TIMEOUT, STORAGE_PRESIGN_TTL (R2_* aliases also accepted)
+AI_PROVIDER, AI_MODEL, GEMINI_API_KEY, GEMINI_BASE_URL, GEMINI_MODEL, OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, AI_TIMEOUT, AI_STREAM_TIMEOUT, AI_MAX_TOOL_LOOPS, AI_CONFIRMATION_TTL, AI_MONTHLY_ACTION_LIMIT, AI_PRO_MONTHLY_ACTION_LIMIT, AI_PREMIUM_MONTHLY_ACTION_LIMIT, AI_MONTHLY_COST_CAP_MICROS, AI_CIRCUIT_BREAKER_*, AI_RATE_LIMIT_PER_MINUTE
 RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_BASE_URL, RAZORPAY_HTTP_TIMEOUT, SUBSCRIPTION_RECONCILE_INTERVAL, RAZORPAY_PRO_PLAN_ID, RAZORPAY_PREMIUM_PLAN_ID
 RESEND_API_KEY, RESEND_BASE_URL, EMAIL_FROM, NOTIFICATION_HTTP_TIMEOUT
 WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_BASE_URL
 ANALYTICS_CACHE_TTL
-METRICS_ENABLED, METRICS_TOKEN, WORKER_METRICS_ADDR, WORKER_CLEANUP_INTERVAL, WORKER_CLEANUP_BATCH_SIZE
+METRICS_ENABLED, METRICS_TOKEN, WORKER_METRICS_ADDR, WORKER_HEALTH_INTERVAL, WORKER_CLEANUP_INTERVAL, WORKER_CLEANUP_BATCH_SIZE
 ```
 
 ## CI/CD
@@ -65,9 +74,10 @@ Do not put invoice contents, full phone numbers, access tokens, or prompt/custom
 
 ## Backups and disaster recovery
 
-Use automated daily backups plus continuous/WAL point-in-time recovery where available. Encrypt backups and restrict access. Test restoring a staging database from backup at least monthly, record duration, validate row counts/checksums for ledgers, and rehearse API/worker/provider recovery. Keep weekly full backups according to the product requirement.
+Use automated daily backups plus continuous/WAL point-in-time recovery where available. Encrypt backups and restrict access. Test restoring a staging database from backup at least monthly (`scripts/backup-postgres.sh` and `scripts/restore-verify.sh`), record duration, validate row counts/checksums and invariants for ledgers, and rehearse API/worker/provider recovery. Keep weekly full backups according to the product requirement.
 
-## Runbooks
+## Runbooks and release checklist
 
-Create short runbooks for: database outage, Redis outage, stuck/dead-letter jobs, provider outage, Razorpay webhook backlog, OpenAI quota/error spike, suspected tenant-isolation bug, credential rotation, backup restore, rollback, and data deletion/export request.
+- Detailed incident runbooks (database/Redis outages, stuck dead letters, provider failures, Razorpay backlog, AI circuit spikes, tenant-isolation incidents, secret rotation, PITR restore, rollback, export/deletion): [Operational runbooks](14-operational-runbooks.md)
+- Pre-release and rollout verification gates: [Production release checklist](15-release-checklist.md)
 

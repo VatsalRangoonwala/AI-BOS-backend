@@ -1,0 +1,95 @@
+groups:
+  - name: aibos-api-slo
+    rules:
+      - alert: AIBOSHigh5xxErrorRate
+        expr: |
+          (
+            sum(rate(aibos_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(aibos_http_requests_total[5m])), 1)
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          service: api
+        annotations:
+          summary: "AI-BOS API 5xx error rate exceeded 1%"
+          description: "HTTP 5xx error ratio has been above 1% for 5 minutes."
+          runbook: "docs/14-operational-runbooks.md"
+
+      - alert: AIBOSHighAPILatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(aibos_http_request_duration_seconds_bucket{route!~"/api/v1/businesses/[^/]+/(assistant.*|conversations/[^/]+/messages)"}[5m])) by (le)
+          ) > 0.3
+        for: 5m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: "AI-BOS API p95 latency exceeded 300 ms"
+          description: "Non-streaming API p95 request latency has exceeded the 300 ms reliability target for 5 minutes."
+          runbook: "docs/14-operational-runbooks.md"
+
+      - alert: AIBOSDependencyDown
+        expr: aibos_dependency_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: platform
+        annotations:
+          summary: "AI-BOS dependency {{ $labels.dependency }} is down"
+          description: "Readiness/worker check reports {{ $labels.dependency }} unhealthy for 1 minute."
+          runbook: "docs/14-operational-runbooks.md"
+
+      - alert: AIBOSDBPoolSaturation
+        expr: |
+          (
+            aibos_db_pool_acquired_conns
+            /
+            clamp_min(aibos_db_pool_max_conns, 1)
+          ) > 0.85
+        for: 3m
+        labels:
+          severity: warning
+          service: database
+        annotations:
+          summary: "PostgreSQL pool utilization exceeded 85%"
+          description: "Acquired PostgreSQL pool connections have exceeded 85% of DB_POOL_MAX for 3 minutes."
+          runbook: "docs/14-operational-runbooks.md"
+
+  - name: aibos-worker-outbox
+    rules:
+      - alert: AIBOSOutboxDeadLetters
+        expr: aibos_outbox_dead_letter_events > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: worker
+        annotations:
+          summary: "Dead-letter outbox events present"
+          description: "There are {{ $value }} dead-lettered outbox events requiring operator inspection or replay."
+          runbook: "docs/14-operational-runbooks.md"
+
+      - alert: AIBOSOutboxBacklogAging
+        expr: aibos_outbox_oldest_pending_age_seconds > 120
+        for: 5m
+        labels:
+          severity: critical
+          service: worker
+        annotations:
+          summary: "Outbox oldest pending event exceeds 120s"
+          description: "Oldest pending outbox event age is {{ $value }}s; worker queue may be stalled or provider-throttled."
+          runbook: "docs/14-operational-runbooks.md"
+
+      - alert: AIBOSWorkerMaintenanceErrors
+        expr: increase(aibos_worker_maintenance_runs_total{outcome="error"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: worker
+        annotations:
+          summary: "Worker maintenance job {{ $labels.job }} failed"
+          description: "Worker maintenance job {{ $labels.job }} recorded errors in the last 15 minutes."
+          runbook: "docs/14-operational-runbooks.md"

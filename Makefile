@@ -10,7 +10,7 @@ DATABASE_URL ?= postgres://aibos:aibos_local@localhost:5432/aibos?sslmode=disabl
 # for ubuntu system
 LOCAL_DATABASE_URL ?= postgres://aibos:aibos_local@localhost:5433/aibos?sslmode=disable
 
-.PHONY: fmt fmt-check lint test test-integration build docker-up docker-up-host docker-up-no-build docker-down migrate-up openapi-lint security load-test load-test-burst clean
+.PHONY: fmt fmt-check lint test test-integration build docker-up docker-up-host docker-up-no-build docker-down migrate-up local-migrate-up openapi-lint security load-test load-test-burst compose-check backup-drill clean
 
 fmt:
 	$(GO) fmt ./...
@@ -67,6 +67,17 @@ load-test:
 
 load-test-burst:
 	k6 run test/load/outbox_burst.js
+
+compose-check:
+	docker compose -f docker-compose.yml config -q
+	PROXY_SITE_ADDRESS=api.example.com FRONTEND_ORIGINS=https://app.example.com DATABASE_URL="postgres://u:p@db:5432/aibos?sslmode=require" REDIS_URL="rediss://:p@redis:6379/0" JWT_SECRET=0123456789abcdef0123456789abcdef EMAIL_FROM="AI-BOS <noreply@example.com>" METRICS_TOKEN=metrics-token docker compose -f deploy/docker-compose.prod.yml config -q
+
+backup-drill:
+	@drill_dir="$${TMPDIR:-/tmp}/aibos-backup-drill-$$$$"; \
+	mkdir -p "$$drill_dir"; \
+	trap 'rm -rf "'"$$drill_dir"'"' EXIT; \
+	./scripts/backup-postgres.sh --docker postgres "$$drill_dir/aibos.dump" && \
+	./scripts/restore-verify.sh --docker postgres "$$drill_dir/aibos.dump"
 
 clean:
 	rm -f $(BIN_DIR)/api $(BIN_DIR)/worker

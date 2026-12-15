@@ -1,0 +1,27 @@
+{$PROXY_SITE_ADDRESS} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Never expose /metrics on the public edge; scrape over the internal network with METRICS_TOKEN.
+	@metrics path /metrics
+	respond @metrics 404
+
+	# Preserve SSE flush semantics for AI assistant message streams.
+	@sse path /api/v1/businesses/*/assistant* /api/v1/businesses/*/conversations/*/messages*
+	handle @sse {
+		reverse_proxy api:8080 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	reverse_proxy api:8080 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

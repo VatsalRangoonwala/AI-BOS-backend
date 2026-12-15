@@ -22,7 +22,7 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 | AI assistant | Implemented (Conversations & SSE streaming, dual provider support behind `AI_PROVIDER=gemini|openai` defaulting to Gemini with OpenAI Responses + deterministic local fallback, 7 read tools, 5 write tools with expiring single-use confirmations & version checks, quotas/telemetry/circuit breaker, RBAC & prompt-injection safeguards, evaluation suite) |
 | Plans & Razorpay | Implemented (DB-configured `plans`, `subscriptions`, `usage_counters`, `webhook_events`; Razorpay checkout/cancel APIs, raw-body HMAC webhook verification with duplicate & out-of-order protection, worker reconciliation, and live entitlement/quota enforcement across invoices, team seats, WhatsApp, and AI assistant) |
 | Support & Contact | Implemented (Workspace support tickets and rate-limited public contact inquiry intake) |
-| Operations | Containerized & healthy |
+| Operations | Containerized, monitored, and drill-verified (API/worker healthchecks, Prometheus metrics & alerts, production `deploy/` topology, runbooks, release checklist, tested DB backup/restore drill) |
 
 ## Reading order
 
@@ -39,6 +39,8 @@ This directory is the engineering plan for turning the AI-BOS frontend from mock
 11. [Frontend mock-data migration](11-frontend-integration.md)
 12. [Open product and technical decisions](12-open-decisions.md)
 13. [Universal backend task workflow](13-agent-workflow.md)
+14. [Operational runbooks](14-operational-runbooks.md)
+15. [Production release checklist](15-release-checklist.md)
 
 ## Local setup
 
@@ -100,6 +102,8 @@ The committed `.env.example` contains local-only values. The application does no
 | `REDIS_READ_TIMEOUT` | Redis read deadline | `2s` |
 | `REDIS_WRITE_TIMEOUT` | Redis write deadline | `2s` |
 | `REDIS_HEALTH_TIMEOUT` | Redis readiness deadline | `2s` |
+| `JWT_SECRET` | HMAC-SHA256 JWT signing secret (`>= 32` chars required in production) | Local dev key only |
+| `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` | Access JWT lifetime and rotating refresh cookie session lifetime | `15m`, `168h` |
 | `WORKER_HEALTH_INTERVAL` | Worker dependency-check interval | `30s` |
 | `WORKER_CLEANUP_INTERVAL`, `WORKER_CLEANUP_BATCH_SIZE` | Scheduled pruning of expired sessions/tokens/idempotency keys/files and stale AI confirmations | `15m`, `500` |
 | `METRICS_ENABLED`, `METRICS_TOKEN`, `WORKER_METRICS_ADDR` | Prometheus `/metrics` endpoint toggle, optional bearer auth, and optional worker metrics bind address | `true`, None, None |
@@ -134,6 +138,8 @@ make openapi-lint     # validate api/openapi.yaml
 make security         # module verification and govulncheck
 make load-test        # run k6 1,000-VU API load script (test/load/api_load.js)
 make load-test-burst  # run k6 outbox queue-burst script (test/load/outbox_burst.js)
+make compose-check    # validate local & deploy/docker-compose.prod.yml configs
+make backup-drill     # run timed pg_dump & isolated pg_restore invariant drill
 make migrate-up       # apply versioned SQL migrations
 make docker-down      # stop local containers
 ```
