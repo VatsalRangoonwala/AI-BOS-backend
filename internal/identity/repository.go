@@ -123,6 +123,41 @@ func (r *Repository) UpdatePassword(ctx context.Context, userID string, password
 	return nil
 }
 
+func (r *Repository) UpdateUserProfile(ctx context.Context, userID, fullName string, mobile *string, mobileProvided bool) (*User, error) {
+	var query string
+	var args []any
+	if mobileProvided {
+		query = `
+			UPDATE users
+			SET full_name = $2, mobile = $3, updated_at = NOW()
+			WHERE id = $1
+			RETURNING id, email, password_hash, full_name, mobile, status, verified_at, created_at, updated_at
+		`
+		args = []any{userID, fullName, mobile}
+	} else {
+		query = `
+			UPDATE users
+			SET full_name = $2, updated_at = NOW()
+			WHERE id = $1
+			RETURNING id, email, password_hash, full_name, mobile, status, verified_at, created_at, updated_at
+		`
+		args = []any{userID, fullName}
+	}
+	var u User
+	err := r.pool.QueryRow(ctx, query, args...).Scan(
+		&u.ID, &u.Email, &u.PasswordHash, &u.FullName, &u.Mobile,
+		&u.Status, &u.VerifiedAt, &u.CreatedAt, &u.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("update user profile: %w", err)
+	}
+	u.EmailVerifiedAt = u.VerifiedAt
+	return &u, nil
+}
+
 func (r *Repository) SetEmailVerified(ctx context.Context, userID string) error {
 	query := `
 		UPDATE users
@@ -215,6 +250,84 @@ func (r *Repository) RevokeAllUserSessions(ctx context.Context, userID string) e
 		return fmt.Errorf("revoke all user sessions: %w", err)
 	}
 	return nil
+}
+
+func (r *Repository) ListActiveSessions(ctx context.Context, userID, currentTokenHash string) ([]SessionSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, COALESCE(device_info, ''), COALESCE(ip_address, ''), token_hash, last_seen_at, expires_at, created_at
+		FROM refresh_sessions
+		WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+		ORDER BY last_seen_at DESC, created_at DESC
+		LIMIT 50
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list active sessions: %w", err)
+	}
+	defer rows.Close()
+
+	sessions := make([]SessionSummary, 0)
+	for rows.Next() {
+		var item SessionSummary
+		var tokenHash string
+		if err := rows.Scan(
+			&item.ID,
+			&item.DeviceInfo,
+			&item.IPAddress,
+			&tokenHash,
+			&item.LastSeenAt,
+			&item.ExpiresAt,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan active session: %w", err)
+		}
+		if currentTokenHash != "" && tokenHash == currentTokenHash {
+			item.IsCurrent = true
+		}
+		sessions = append(sessions, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active sessions: %w", err)
+	}
+	return sessions, nil
+}
+
+func (r *Repository) RevokeSessionByID(ctx context.Context, userID, sessionID string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE refresh_sessions
+		SET revoked_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+	`, sessionID, userID)
+	if err != nil {
+		return fmt.Errorf("revoke session by id: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
+}
+
+func (r *Repository) RevokeOtherUserSessions(ctx context.Context, userID, keepTokenHash string) (int64, error) {
+	var (
+		tag pgconn.CommandTag
+		err error
+	)
+	if keepTokenHash != "" {
+		tag, err = r.pool.Exec(ctx, `
+			UPDATE refresh_sessions
+			SET revoked_at = NOW()
+			WHERE user_id = $1 AND revoked_at IS NULL AND token_hash <> $2
+		`, userID, keepTokenHash)
+	} else {
+		tag, err = r.pool.Exec(ctx, `
+			UPDATE refresh_sessions
+			SET revoked_at = NOW()
+			WHERE user_id = $1 AND revoked_at IS NULL
+		`, userID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("revoke other sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *Repository) CreateAuthToken(ctx context.Context, token *AuthToken) error {

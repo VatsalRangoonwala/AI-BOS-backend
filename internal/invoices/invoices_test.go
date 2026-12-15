@@ -465,4 +465,156 @@ func TestHandlerTransportAndErrorMapping(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("DownloadPDF format=url handles disabled storage, invalid format, and signed URLs", func(t *testing.T) {
+		t.Parallel()
+		fileID := uuid.NewString()
+		store := &stubObjectStore{
+			enabled: true,
+			objects: map[string][]byte{
+				"businesses/" + uuid.Nil.String() + "/invoices/" + invoiceID + "/v1.pdf": []byte("%PDF-1.4\nstored"),
+			},
+		}
+
+		repo := &stubInvoiceFileRepo{
+			stubInvoiceRepo: stubInvoiceRepo{
+				getFn: func(ctx context.Context, businessID, id string) (*invoices.Invoice, error) {
+					return &invoices.Invoice{
+						ID:            id,
+						BusinessID:    businessID,
+						InvoiceNumber: "INV-2001",
+						Status:        invoices.StatusSent,
+						PDFFileID:     &fileID,
+						Items:         []invoices.InvoiceItem{},
+					}, nil
+				},
+				getPDFFn: func(ctx context.Context, businessID, id string) (*invoices.Invoice, invoices.BusinessSnapshot, error) {
+					return &invoices.Invoice{
+						ID:            id,
+						BusinessID:    businessID,
+						InvoiceNumber: "INV-2001",
+						Status:        invoices.StatusSent,
+						PDFFileID:     &fileID,
+						Items:         []invoices.InvoiceItem{},
+					}, invoices.BusinessSnapshot{Name: "AIBOS Demo", Currency: "INR"}, nil
+				},
+				shareFn: func(ctx context.Context, businessID, id, actorID string, channel invoices.ShareChannel, meta invoices.RequestMeta) (*invoices.ShareInvoiceResult, error) {
+					return &invoices.ShareInvoiceResult{
+						InvoiceID:      id,
+						Channel:        channel,
+						DeliveryStatus: invoices.DeliverySent,
+						ShareURL:       "/fallback/share",
+					}, nil
+				},
+			},
+			ensureFn: func(ctx context.Context, businessID, id string) (string, error) {
+				return fileID, nil
+			},
+			keyFn: func(ctx context.Context, businessID, fid string) (string, error) {
+				return "businesses/" + uuid.Nil.String() + "/invoices/" + invoiceID + "/v1.pdf", nil
+			},
+		}
+
+		// Disabled storage returns 503 on ?format=url and 400 on invalid format
+		svcDisabled := invoices.NewService(repo)
+		hDisabled := invoices.NewHandler(svcDisabled)
+		rDisabled := chi.NewRouter()
+		rDisabled.Mount("/invoices", hDisabled.Routes())
+
+		req503 := withTenantCtx(httptest.NewRequest(http.MethodGet, "/invoices/"+invoiceID+"/pdf?format=url", nil))
+		rec503 := httptest.NewRecorder()
+		rDisabled.ServeHTTP(rec503, req503)
+		if rec503.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503; body=%s", rec503.Code, rec503.Body.String())
+		}
+
+		req400 := withTenantCtx(httptest.NewRequest(http.MethodGet, "/invoices/"+invoiceID+"/pdf?format=csv", nil))
+		rec400 := httptest.NewRecorder()
+		rDisabled.ServeHTTP(rec400, req400)
+		if rec400.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", rec400.Code, rec400.Body.String())
+		}
+
+		// Enabled storage returns signed URL JSON on ?format=url, stored object on ?format=pdf, and signed shareUrl
+		svcEnabled := invoices.NewService(repo)
+		svcEnabled.SetObjectStore(store, 15*time.Minute)
+		hEnabled := invoices.NewHandler(svcEnabled)
+		rEnabled := chi.NewRouter()
+		rEnabled.Mount("/invoices", hEnabled.Routes())
+
+		reqURL := withTenantCtx(httptest.NewRequest(http.MethodGet, "/invoices/"+invoiceID+"/pdf?format=url", nil))
+		recURL := httptest.NewRecorder()
+		rEnabled.ServeHTTP(recURL, reqURL)
+		if recURL.Code != http.StatusOK {
+			t.Fatalf("format=url status = %d, want 200; body=%s", recURL.Code, recURL.Body.String())
+		}
+		var urlResp struct {
+			Data invoices.PDFURLResult `json:"data"`
+		}
+		if err := json.Unmarshal(recURL.Body.Bytes(), &urlResp); err != nil {
+			t.Fatalf("decode urlResp: %v", err)
+		}
+		if !strings.HasPrefix(urlResp.Data.URL, "https://storage.example.test/signed/") || urlResp.Data.FileID != fileID {
+			t.Fatalf("unexpected urlResp: %+v", urlResp.Data)
+		}
+
+		reqBin := withTenantCtx(httptest.NewRequest(http.MethodGet, "/invoices/"+invoiceID+"/pdf", nil))
+		recBin := httptest.NewRecorder()
+		rEnabled.ServeHTTP(recBin, reqBin)
+		if recBin.Code != http.StatusOK || recBin.Body.String() != "%PDF-1.4\nstored" {
+			t.Fatalf("binary download got code=%d body=%q", recBin.Code, recBin.Body.String())
+		}
+
+		reqShare := withTenantCtx(httptest.NewRequest(http.MethodPost, "/invoices/"+invoiceID+"/share", strings.NewReader(`{"channel":"link"}`)))
+		recShare := httptest.NewRecorder()
+		rEnabled.ServeHTTP(recShare, reqShare)
+		if recShare.Code != http.StatusOK {
+			t.Fatalf("share status = %d: %s", recShare.Code, recShare.Body.String())
+		}
+		var shareResp struct {
+			Data invoices.ShareInvoiceResult `json:"data"`
+		}
+		_ = json.Unmarshal(recShare.Body.Bytes(), &shareResp)
+		if !strings.HasPrefix(shareResp.Data.ShareURL, "https://storage.example.test/signed/") {
+			t.Fatalf("expected signed shareUrl, got %q", shareResp.Data.ShareURL)
+		}
+	})
+}
+
+type stubInvoiceFileRepo struct {
+	stubInvoiceRepo
+	ensureFn func(ctx context.Context, businessID, invoiceID string) (string, error)
+	keyFn    func(ctx context.Context, businessID, fileID string) (string, error)
+}
+
+func (s *stubInvoiceFileRepo) EnsureInvoicePDFFile(ctx context.Context, businessID, invoiceID string) (string, error) {
+	return s.ensureFn(ctx, businessID, invoiceID)
+}
+
+func (s *stubInvoiceFileRepo) GetInvoiceFileObjectKey(ctx context.Context, businessID, fileID string) (string, error) {
+	return s.keyFn(ctx, businessID, fileID)
+}
+
+type stubObjectStore struct {
+	enabled bool
+	objects map[string][]byte
+}
+
+func (s *stubObjectStore) Enabled() bool { return s.enabled }
+
+func (s *stubObjectStore) PutObject(_ context.Context, key, _ string, data []byte) error {
+	s.objects[key] = data
+	return nil
+}
+
+func (s *stubObjectStore) GetObject(_ context.Context, key string) ([]byte, error) {
+	v, ok := s.objects[key]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return v, nil
+}
+
+func (s *stubObjectStore) PresignGetURL(key string, ttl time.Duration, _ string) (string, time.Time, error) {
+	return "https://storage.example.test/signed/" + key, time.Now().UTC().Add(ttl), nil
 }

@@ -410,3 +410,137 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 func (s *Service) GetCurrentUser(ctx context.Context, userID string) (*User, error) {
 	return s.userRepo.GetUserByID(ctx, userID)
 }
+
+func (s *Service) UpdateProfile(ctx context.Context, userID string, input UpdateProfileInput, meta RequestMeta) (*User, error) {
+	fullName := strings.TrimSpace(input.FullName)
+	if fullName == "" || len([]rune(fullName)) > 120 {
+		return nil, errors.New("fullName must be between 1 and 120 characters")
+	}
+
+	var normalizedMobile *string
+	if input.MobileProvided && input.Mobile != nil {
+		trimmed := strings.TrimSpace(*input.Mobile)
+		if trimmed != "" {
+			if len([]rune(trimmed)) > 30 {
+				return nil, errors.New("mobile cannot exceed 30 characters")
+			}
+			normalizedMobile = &trimmed
+		}
+	}
+
+	user, err := s.userRepo.UpdateUserProfile(ctx, userID, fullName, normalizedMobile, input.MobileProvided)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &userID,
+			Action:        "user.profile_updated",
+			AggregateType: "user",
+			AggregateID:   &userID,
+			Metadata:      map[string]any{"fullName": user.FullName},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+	return user, nil
+}
+
+func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, currentRefreshToken string, meta RequestMeta) error {
+	if len(newPassword) < 8 {
+		return ErrPasswordTooShort
+	}
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	valid, err := security.VerifyPassword(currentPassword, user.PasswordHash)
+	if err != nil || !valid {
+		return ErrInvalidCredentials
+	}
+	newHash, err := security.HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("hash new password: %w", err)
+	}
+	if err := s.userRepo.UpdatePassword(ctx, userID, newHash); err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+
+	keepHash := ""
+	if strings.TrimSpace(currentRefreshToken) != "" {
+		keepHash = security.HashToken(strings.TrimSpace(currentRefreshToken))
+	}
+	if _, err := s.userRepo.RevokeOtherUserSessions(ctx, userID, keepHash); err != nil {
+		return err
+	}
+
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &userID,
+			Action:        "password.changed",
+			AggregateType: "user",
+			AggregateID:   &userID,
+			Metadata:      map[string]any{},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+	return nil
+}
+
+func (s *Service) ListSessions(ctx context.Context, userID, currentRefreshToken string) ([]SessionSummary, error) {
+	currentHash := ""
+	if strings.TrimSpace(currentRefreshToken) != "" {
+		currentHash = security.HashToken(strings.TrimSpace(currentRefreshToken))
+	}
+	return s.userRepo.ListActiveSessions(ctx, userID, currentHash)
+}
+
+func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string, meta RequestMeta) error {
+	if uuid.Validate(strings.TrimSpace(sessionID)) != nil {
+		return ErrSessionNotFound
+	}
+	if err := s.userRepo.RevokeSessionByID(ctx, userID, strings.TrimSpace(sessionID)); err != nil {
+		return err
+	}
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &userID,
+			Action:        "session.revoked",
+			AggregateType: "session",
+			AggregateID:   &sessionID,
+			Metadata:      map[string]any{},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+	return nil
+}
+
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentRefreshToken string, meta RequestMeta) (int64, error) {
+	keepHash := ""
+	if strings.TrimSpace(currentRefreshToken) != "" {
+		keepHash = security.HashToken(strings.TrimSpace(currentRefreshToken))
+	}
+	count, err := s.userRepo.RevokeOtherUserSessions(ctx, userID, keepHash)
+	if err != nil {
+		return 0, err
+	}
+	if s.auditLogger != nil {
+		_ = s.auditLogger.Log(ctx, audit.Entry{
+			UserID:        &userID,
+			Action:        "sessions.revoked_others",
+			AggregateType: "user",
+			AggregateID:   &userID,
+			Metadata:      map[string]any{"revokedCount": count},
+			RequestID:     meta.RequestID,
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+	}
+	return count, nil
+}

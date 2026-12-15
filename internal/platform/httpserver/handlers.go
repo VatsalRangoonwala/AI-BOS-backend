@@ -21,7 +21,9 @@ type Dependencies struct {
 	Businesses chi.Router
 	Plans      chi.Router
 	Webhooks   chi.Router
+	Contact    chi.Router
 	Me         http.HandlerFunc
+	MeRouter   chi.Router
 }
 
 type healthData struct {

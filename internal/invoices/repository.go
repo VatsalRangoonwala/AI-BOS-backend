@@ -36,9 +36,17 @@ type EntitlementChecker interface {
 	ConsumeWhatsAppQuotaTx(ctx context.Context, tx pgx.Tx, businessID string) error
 }
 
+type ObjectStore interface {
+	Enabled() bool
+	PutObject(ctx context.Context, key, contentType string, data []byte) error
+	GetObject(ctx context.Context, key string) ([]byte, error)
+	PresignGetURL(key string, ttl time.Duration, downloadFilename string) (string, time.Time, error)
+}
+
 type Repository struct {
 	pool         *pgxpool.Pool
 	entitlements EntitlementChecker
+	storage      ObjectStore
 }
 
 func NewRepository(pool *pgxpool.Pool, entitlements ...EntitlementChecker) *Repository {
@@ -47,6 +55,10 @@ func NewRepository(pool *pgxpool.Pool, entitlements ...EntitlementChecker) *Repo
 		ent = entitlements[0]
 	}
 	return &Repository{pool: pool, entitlements: ent}
+}
+
+func (r *Repository) SetObjectStore(store ObjectStore) {
+	r.storage = store
 }
 
 type customerSnapshot struct {
@@ -924,7 +936,7 @@ func (r *Repository) ShareInvoice(
 	}, nil
 }
 
-// EnsureInvoicePDFFile generates and registers PDF artifact metadata in files for worker outbox jobs.
+// EnsureInvoicePDFFile generates, optionally uploads to object storage, and registers PDF artifact metadata in files.
 func (r *Repository) EnsureInvoicePDFFile(ctx context.Context, businessID, invoiceID string) (string, error) {
 	inv, biz, err := r.GetInvoiceForPDF(ctx, businessID, invoiceID)
 	if err != nil {
@@ -938,6 +950,14 @@ func (r *Repository) EnsureInvoicePDFFile(ctx context.Context, businessID, invoi
 	sum := sha256.Sum256(pdfBytes)
 	checksum := hex.EncodeToString(sum[:])
 	objectKey := fmt.Sprintf("businesses/%s/invoices/%s/v%d.pdf", businessID, invoiceID, inv.Version)
+	visibility := "private"
+
+	if r.storage != nil && r.storage.Enabled() {
+		if err := r.storage.PutObject(ctx, objectKey, "application/pdf", pdfBytes); err != nil {
+			return "", fmt.Errorf("upload invoice pdf: %w", err)
+		}
+		visibility = "signed"
+	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -949,13 +969,14 @@ func (r *Repository) EnsureInvoicePDFFile(ctx context.Context, businessID, invoi
 	err = tx.QueryRow(ctx, `
 		INSERT INTO files (
 			id, business_id, object_key, media_type, size_bytes, checksum_sha256, visibility, lifecycle_status
-		) VALUES ($1, $2, $3, 'application/pdf', $4, $5, 'private', 'ready')
+		) VALUES ($1, $2, $3, 'application/pdf', $4, $5, $6, 'ready')
 		ON CONFLICT (business_id, object_key) DO UPDATE
 		SET size_bytes = EXCLUDED.size_bytes,
 		    checksum_sha256 = EXCLUDED.checksum_sha256,
+		    visibility = EXCLUDED.visibility,
 		    lifecycle_status = 'ready'
 		RETURNING id
-	`, fileID, businessID, objectKey, int64(len(pdfBytes)), checksum).Scan(&fileID)
+	`, fileID, businessID, objectKey, int64(len(pdfBytes)), checksum, visibility).Scan(&fileID)
 	if err != nil {
 		return "", fmt.Errorf("upsert invoice pdf file: %w", err)
 	}
@@ -972,6 +993,19 @@ func (r *Repository) EnsureInvoicePDFFile(ctx context.Context, businessID, invoi
 		return "", fmt.Errorf("commit ensure pdf file: %w", err)
 	}
 	return fileID, nil
+}
+
+func (r *Repository) GetInvoiceFileObjectKey(ctx context.Context, businessID, fileID string) (string, error) {
+	var objectKey string
+	err := r.pool.QueryRow(ctx, `
+		SELECT object_key
+		FROM files
+		WHERE id = $1 AND business_id = $2 AND lifecycle_status = 'ready'
+	`, fileID, businessID).Scan(&objectKey)
+	if err != nil {
+		return "", err
+	}
+	return objectKey, nil
 }
 
 func ensureActiveCustomerTx(ctx context.Context, tx pgx.Tx, businessID, customerID string) (customerSnapshot, error) {

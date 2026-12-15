@@ -64,7 +64,7 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 	router.Get("/healthz", healthHandler)
 	router.Get("/readyz", readinessHandler(dependencies, hooks.Metrics, logger))
 
-	if dependencies.Identity != nil || dependencies.Businesses != nil || dependencies.Plans != nil || dependencies.Webhooks != nil || dependencies.Me != nil {
+	if dependencies.Identity != nil || dependencies.Businesses != nil || dependencies.Plans != nil || dependencies.Webhooks != nil || dependencies.Contact != nil || dependencies.Me != nil || dependencies.MeRouter != nil {
 		router.Route("/api/v1", func(api chi.Router) {
 			if dependencies.Identity != nil {
 				api.Mount("/auth", dependencies.Identity)
@@ -78,7 +78,16 @@ func New(cfg Config, logger *slog.Logger, dependencies Dependencies, hooks obser
 			if dependencies.Webhooks != nil {
 				api.Mount("/webhooks", dependencies.Webhooks)
 			}
-			if dependencies.Me != nil {
+			if dependencies.Contact != nil {
+				api.Mount("/contact", dependencies.Contact)
+			}
+			if dependencies.MeRouter != nil {
+				api.Group(func(meRouter chi.Router) {
+					meRouter.Use(Authenticate(cfg.JWTSecret))
+					meRouter.Use(RequireAuth)
+					meRouter.Mount("/me", dependencies.MeRouter)
+				})
+			} else if dependencies.Me != nil {
 				api.Group(func(meRouter chi.Router) {
 					meRouter.Use(Authenticate(cfg.JWTSecret))
 					meRouter.Use(RequireAuth)

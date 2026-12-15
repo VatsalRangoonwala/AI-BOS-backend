@@ -27,6 +27,7 @@ var (
 	ErrInvalidIdempotencyKey = errors.New("Idempotency-Key header must be 1 to 128 characters")
 	ErrInvalidQueryParameter = errors.New("invalid query parameter")
 	ErrCurrencyMismatch      = errors.New("product currency does not match business currency")
+	ErrStorageUnavailable    = errors.New("object storage is unavailable or unconfigured")
 )
 
 type InvoiceStatus string
@@ -159,6 +160,14 @@ type ShareInvoiceResult struct {
 	Channel        ShareChannel   `json:"channel"`
 	DeliveryStatus DeliveryStatus `json:"deliveryStatus"`
 	ShareURL       string         `json:"shareUrl"`
+}
+
+type PDFURLResult struct {
+	InvoiceID string    `json:"invoiceId"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	ObjectKey string    `json:"objectKey"`
+	FileID    string    `json:"fileId"`
 }
 
 type ListInvoicesQuery struct {

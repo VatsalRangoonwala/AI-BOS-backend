@@ -26,7 +26,9 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/storage"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/support"
 )
 
 type assistantQuotaAdapter struct {
@@ -113,7 +115,13 @@ func run(bootstrapLogger *slog.Logger) error {
 	orderHandler := orders.NewHandler(orderService)
 
 	invoiceRepo := invoices.NewRepository(database.RawPool(), subService)
+	objectStore, err := storage.New(cfg.Storage)
+	if err != nil {
+		return err
+	}
+	invoiceRepo.SetObjectStore(objectStore)
 	invoiceService := invoices.NewService(invoiceRepo)
+	invoiceService.SetObjectStore(objectStore, cfg.Storage.PresignTTL)
 	invoiceHandler := invoices.NewHandler(invoiceService)
 
 	paymentRepo := payments.NewRepository(database.RawPool(), subService)
@@ -151,6 +159,10 @@ func run(bootstrapLogger *slog.Logger) error {
 	})
 	assistantHandler := assistant.NewHandler(assistantService)
 
+	supportRepo := support.NewRepository(database.RawPool())
+	supportService := support.NewService(supportRepo)
+	supportHandler := support.NewHandler(supportService, rateLimiter)
+
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
 		Customers:               customerHandler.Routes(),
 		Products:                catalogHandler.ProductRoutes(),
@@ -167,6 +179,7 @@ func run(bootstrapLogger *slog.Logger) error {
 		Conversations:           assistantHandler.ConversationRoutes(),
 		Assistant:               assistantHandler.AssistantRoutes(),
 		Subscription:            subHandler.TenantRoutes(),
+		SupportTickets:          supportHandler.TicketRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -206,7 +219,9 @@ func run(bootstrapLogger *slog.Logger) error {
 		Businesses: bizHandler.Routes(cfg.Auth.JWTSecret),
 		Plans:      subHandler.PublicPlanRoutes(),
 		Webhooks:   subHandler.WebhookRoutes(),
+		Contact:    supportHandler.ContactRoutes(),
 		Me:         http.HandlerFunc(identityHandler.GetMe),
+		MeRouter:   identityHandler.MeRoutes(),
 	}, observability.NoopHooks())
 
 	logger.Info("api starting", "addr", cfg.HTTP.Addr)

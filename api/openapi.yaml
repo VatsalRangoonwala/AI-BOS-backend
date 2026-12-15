@@ -249,6 +249,36 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequestError"
 
+  /api/v1/auth/change-password:
+    post:
+      operationId: changePassword
+      summary: Change authenticated user password
+      description: Verifies current password, updates password hash, and optionally revokes other active refresh sessions.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password updated successfully.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
   /api/v1/me:
     get:
       operationId: getCurrentUser
@@ -266,6 +296,94 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+    patch:
+      operationId: updateCurrentUserProfile
+      summary: Update current authenticated user profile
+      description: Updates fullName and mobile for the currently authenticated user.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: Profile updated successfully.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/me/sessions:
+    get:
+      operationId: listUserSessions
+      summary: List active refresh sessions
+      description: Returns active non-expired refresh sessions for the authenticated user.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Active sessions list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/me/sessions/{sessionId}:
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: revokeUserSession
+      summary: Revoke a single active session
+      description: Revokes an active refresh session owned by the authenticated user.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Session revoked successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessMessageResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/me/sessions/revoke-others:
+    post:
+      operationId: revokeOtherUserSessions
+      summary: Revoke all other active sessions
+      description: Revokes all active refresh sessions for the authenticated user except the current session cookie if present.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Other sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevokeOtherSessionsResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
 
@@ -1500,24 +1618,40 @@ paths:
       - $ref: "#/components/parameters/InvoiceId"
     get:
       operationId: downloadInvoicePdf
-      summary: Download invoice PDF
-      description: Returns a PDF document rendered from the persisted invoice snapshot.
+      summary: Download invoice PDF or get presigned URL
+      description: Returns a PDF document stream by default (`format=pdf`), or a short-lived signed object-storage URL (`format=url`) when S3/B2/R2 storage is configured.
       security:
         - BearerAuth: []
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: Response format (`pdf` streams binary application/pdf; `url` returns JSON with a short-lived signed download URL).
+          schema:
+            type: string
+            enum: [pdf, url]
+            default: pdf
       responses:
         "200":
-          description: PDF document stream.
+          description: PDF document stream or short-lived signed URL payload.
           content:
             application/pdf:
               schema:
                 type: string
                 format: binary
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoicePDFURLResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
 
   /api/v1/businesses/{businessId}/invoices/{invoiceId}/share:
     parameters:
@@ -2731,6 +2865,80 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/ServiceUnavailableError"
+
+  /api/v1/businesses/{businessId}/support-tickets:
+    parameters:
+      - $ref: "#/components/parameters/BusinessId"
+    get:
+      operationId: listSupportTickets
+      summary: List workspace support tickets
+      description: Returns support tickets submitted within the active business workspace.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Support ticket list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportTicketListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createSupportTicket
+      summary: Submit a workspace support ticket
+      description: Persists a new support ticket scoped to the active business workspace.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSupportTicketRequest"
+      responses:
+        "201":
+          description: Support ticket created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportTicketDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/contact:
+    post:
+      operationId: submitContactInquiry
+      summary: Submit a public contact inquiry
+      description: Persists a public contact inquiry with per-IP rate limiting.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateContactInquiryRequest"
+      responses:
+        "201":
+          description: Contact inquiry recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContactInquiryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequestsError"
 
   /api/v1/webhooks/razorpay:
     post:
@@ -4576,6 +4784,39 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/InvoiceShareData"
+
+    InvoicePDFURLData:
+      type: object
+      additionalProperties: false
+      required:
+        - invoiceId
+        - url
+        - expiresAt
+        - objectKey
+        - fileId
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+        objectKey:
+          type: string
+        fileId:
+          type: string
+          format: uuid
+
+    InvoicePDFURLResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/InvoicePDFURLData"
 
     PaymentMethod:
       type: string
@@ -7092,4 +7333,272 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/RazorpayWebhookResult"
+
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - fullName
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        mobile:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - currentPassword
+        - newPassword
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    UserDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/UserData"
+
+    SessionItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - deviceInfo
+        - ipAddress
+        - isCurrent
+        - lastSeenAt
+        - expiresAt
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        deviceInfo:
+          type: string
+        ipAddress:
+          type: string
+        isCurrent:
+          type: boolean
+        lastSeenAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    SessionListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - sessions
+              properties:
+                sessions:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SessionItem"
+
+    RevokeOtherSessionsResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - revokedCount
+              properties:
+                revokedCount:
+                  type: integer
+
+    SupportTicket:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - ticketNumber
+        - subject
+        - category
+        - priority
+        - replyEmail
+        - description
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        ticketNumber:
+          type: string
+        subject:
+          type: string
+        category:
+          type: string
+          enum: [billing, account, invoices, inventory, payments, ai, technical]
+        priority:
+          type: string
+          enum: [normal, urgent]
+        replyEmail:
+          type: string
+          format: email
+        reference:
+          type:
+            - string
+            - "null"
+        description:
+          type: string
+        attachmentName:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum: [open, in_progress, waiting_on_user, resolved, closed]
+        latestResponse:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateSupportTicketRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - subject
+        - category
+        - priority
+        - email
+        - description
+      properties:
+        subject:
+          type: string
+          minLength: 5
+          maxLength: 120
+        category:
+          type: string
+          enum: [billing, account, invoices, inventory, payments, ai, technical]
+        priority:
+          type: string
+          enum: [normal, urgent]
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        reference:
+          type: string
+          maxLength: 40
+        description:
+          type: string
+          minLength: 30
+          maxLength: 2000
+        attachmentName:
+          type: string
+          maxLength: 200
+
+    SupportTicketListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - tickets
+              properties:
+                tickets:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SupportTicket"
+
+    SupportTicketDetailResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/SupportTicket"
+
+    CreateContactInquiryRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - email
+        - businessName
+        - subject
+        - message
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 80
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        businessName:
+          type: string
+          minLength: 2
+          maxLength: 120
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 120
+        message:
+          type: string
+          minLength: 20
+          maxLength: 1000
+
+    ContactInquiryResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - id
+                - referenceCode
+                - createdAt
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                referenceCode:
+                  type: string
+                createdAt:
+                  type: string
+                  format: date-time
 

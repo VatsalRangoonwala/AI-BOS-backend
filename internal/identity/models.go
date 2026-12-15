@@ -57,3 +57,19 @@ type AuthTokens struct {
 	ExpiresIn    int    `json:"expiresIn"`
 	User         *User  `json:"user"`
 }
+
+type UpdateProfileInput struct {
+	FullName       string
+	Mobile         *string
+	MobileProvided bool
+}
+
+type SessionSummary struct {
+	ID         string    `json:"id"`
+	DeviceInfo string    `json:"deviceInfo"`
+	IPAddress  string    `json:"ipAddress"`
+	IsCurrent  bool      `json:"isCurrent"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}

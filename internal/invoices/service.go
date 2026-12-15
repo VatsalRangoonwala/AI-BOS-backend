@@ -19,12 +19,26 @@ type InvoiceRepository interface {
 	ShareInvoice(ctx context.Context, businessID, invoiceID, actorID string, channel ShareChannel, meta RequestMeta) (*ShareInvoiceResult, error)
 }
 
+type pdfFileStore interface {
+	EnsureInvoicePDFFile(ctx context.Context, businessID, invoiceID string) (string, error)
+	GetInvoiceFileObjectKey(ctx context.Context, businessID, fileID string) (string, error)
+}
+
 type Service struct {
-	repo InvoiceRepository
+	repo       InvoiceRepository
+	storage    ObjectStore
+	presignTTL time.Duration
 }
 
 func NewService(repo InvoiceRepository) *Service {
-	return &Service{repo: repo}
+	return &Service{repo: repo, presignTTL: 15 * time.Minute}
+}
+
+func (s *Service) SetObjectStore(store ObjectStore, presignTTL time.Duration) {
+	s.storage = store
+	if presignTTL > 0 {
+		s.presignTTL = presignTTL
+	}
 }
 
 func (s *Service) CreateInvoice(ctx context.Context, businessID, userID string, input CreateInvoiceInput, meta RequestMeta) (*Invoice, error) {
@@ -132,11 +146,57 @@ func (s *Service) RenderPDF(ctx context.Context, businessID, invoiceID string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	if s.storage != nil && s.storage.Enabled() && inv.PDFFileID != nil {
+		if fileRepo, ok := s.repo.(pdfFileStore); ok {
+			if objectKey, keyErr := fileRepo.GetInvoiceFileObjectKey(ctx, businessID, *inv.PDFFileID); keyErr == nil && objectKey != "" {
+				if storedBytes, getErr := s.storage.GetObject(ctx, objectKey); getErr == nil && len(storedBytes) > 0 {
+					return inv, storedBytes, nil
+				}
+			}
+		}
+	}
 	pdfBytes, err := RenderInvoicePDF(inv, biz)
 	if err != nil {
 		return nil, nil, err
 	}
 	return inv, pdfBytes, nil
+}
+
+func (s *Service) GetPDFDownloadURL(ctx context.Context, businessID, invoiceID string) (*PDFURLResult, error) {
+	if uuid.Validate(invoiceID) != nil {
+		return nil, ErrInvoiceNotFound
+	}
+	if s.storage == nil || !s.storage.Enabled() {
+		return nil, ErrStorageUnavailable
+	}
+	fileRepo, ok := s.repo.(pdfFileStore)
+	if !ok {
+		return nil, ErrStorageUnavailable
+	}
+	inv, err := s.repo.GetInvoiceByID(ctx, businessID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	fileID, err := fileRepo.EnsureInvoicePDFFile(ctx, businessID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	objectKey, err := fileRepo.GetInvoiceFileObjectKey(ctx, businessID, fileID)
+	if err != nil {
+		return nil, err
+	}
+	filename := SanitizePDFFilename(inv.InvoiceNumber) + ".pdf"
+	signedURL, expiresAt, err := s.storage.PresignGetURL(objectKey, s.presignTTL, filename)
+	if err != nil {
+		return nil, err
+	}
+	return &PDFURLResult{
+		InvoiceID: inv.ID,
+		URL:       signedURL,
+		ExpiresAt: expiresAt,
+		ObjectKey: objectKey,
+		FileID:    fileID,
+	}, nil
 }
 
 func (s *Service) ListInvoices(ctx context.Context, businessID string, query ListInvoicesQuery) ([]Invoice, string, error) {
@@ -267,7 +327,31 @@ func (s *Service) ShareInvoice(ctx context.Context, businessID, invoiceID, userI
 			FieldErrors: map[string]string{"channel": "must be link, email, or whatsapp"},
 		}
 	}
-	return s.repo.ShareInvoice(ctx, businessID, invoiceID, userID, channel, meta)
+	res, err := s.repo.ShareInvoice(ctx, businessID, invoiceID, userID, channel, meta)
+	if err != nil {
+		return nil, err
+	}
+	if s.storage != nil && s.storage.Enabled() {
+		if pdfRes, urlErr := s.GetPDFDownloadURL(ctx, businessID, invoiceID); urlErr == nil && pdfRes != nil && pdfRes.URL != "" {
+			res.ShareURL = pdfRes.URL
+		}
+	}
+	return res, nil
+}
+
+// SanitizePDFFilename strips unsafe characters for Content-Disposition PDF filenames.
+func SanitizePDFFilename(raw string) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return "invoice"
+	}
+	return b.String()
 }
 
 func validateLineInputs(items []InvoiceLineInput, fieldErrors map[string]string) {

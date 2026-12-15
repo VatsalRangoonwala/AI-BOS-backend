@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/support"
 )
 
 type testAssistantQuotaAdapter struct {
@@ -160,6 +162,10 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 	})
 	assistantHandler := assistant.NewHandler(assistantService)
 
+	supportRepo := support.NewRepository(database.RawPool())
+	supportService := support.NewService(supportRepo)
+	supportHandler := support.NewHandler(supportService, rateLimiter)
+
 	bizHandler := businesses.NewHandler(bizService, businesses.SubRouters{
 		Customers:               customerHandler.Routes(),
 		Products:                catalogHandler.ProductRoutes(),
@@ -176,6 +182,7 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		Conversations:           assistantHandler.ConversationRoutes(),
 		Assistant:               assistantHandler.AssistantRoutes(),
 		Subscription:            subHandler.TenantRoutes(),
+		SupportTickets:          supportHandler.TicketRoutes(),
 		AnalyticsInvalidator:    analyticsCache,
 	})
 
@@ -210,7 +217,9 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		Businesses: bizHandler.Routes(jwtSecret),
 		Plans:      subHandler.PublicPlanRoutes(),
 		Webhooks:   subHandler.WebhookRoutes(),
+		Contact:    supportHandler.ContactRoutes(),
 		Me:         http.HandlerFunc(identityHandler.GetMe),
+		MeRouter:   identityHandler.MeRoutes(),
 	}, observability.NoopHooks())
 
 	return server.Handler(), database, cache, jwtSecret
@@ -519,4 +528,322 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 	})
 
 	_ = bobBusinessID
+}
+
+func doRequestWithCookies(t *testing.T, handler http.Handler, method, path, token string, body any, cookies []*http.Cookie, remoteAddr string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	var reqBody io.Reader
+	if body != nil {
+		jsonBytes, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reqBody = bytes.NewReader(jsonBytes)
+	}
+
+	req := httptest.NewRequest(method, path, reqBody)
+	req.Header.Set("Content-Type", "application/json")
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
+	} else {
+		n := atomic.AddUint64(&testIPCounter, 1)
+		req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", n%250+1)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestProfileSecuritySessionsSupportAndContact(t *testing.T) {
+	handler, db, redisClient, _ := setupTestApp(t)
+	defer db.Close()
+	defer func() {
+		if closeErr := redisClient.Close(); closeErr != nil {
+			t.Errorf("close Redis client: %v", closeErr)
+		}
+	}()
+
+	uniqueSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	aliceEmail := fmt.Sprintf("settings_alice_%s@example.com", uniqueSuffix)
+	bobEmail := fmt.Sprintf("settings_bob_%s@example.com", uniqueSuffix)
+	initialPass := "StrongPass!123"
+	updatedPass := "NewStrongPass!456"
+
+	// Register Alice and Bob (creates default businesses too).
+	regAlice := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
+		"email":        aliceEmail,
+		"password":     initialPass,
+		"fullName":     "Alice Account",
+		"businessName": "Alice Workspace",
+	})
+	if regAlice.Code != http.StatusCreated {
+		t.Fatalf("register alice failed: %d (%s)", regAlice.Code, regAlice.Body.String())
+	}
+	var aliceAuth authResponseEnvelope
+	if err := json.NewDecoder(regAlice.Body).Decode(&aliceAuth); err != nil {
+		t.Fatalf("decode alice register: %v", err)
+	}
+
+	// Second login for Alice creates a second active refresh session.
+	loginAlice2 := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"email":    aliceEmail,
+		"password": initialPass,
+	})
+	if loginAlice2.Code != http.StatusOK {
+		t.Fatalf("second alice login failed: %d (%s)", loginAlice2.Code, loginAlice2.Body.String())
+	}
+	var aliceAuth2 authResponseEnvelope
+	if err := json.NewDecoder(loginAlice2.Body).Decode(&aliceAuth2); err != nil {
+		t.Fatalf("decode alice second login: %v", err)
+	}
+	aliceSession2Cookies := loginAlice2.Result().Cookies()
+	if len(aliceSession2Cookies) == 0 {
+		t.Fatalf("expected refresh cookie on login")
+	}
+
+	regBob := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
+		"email":        bobEmail,
+		"password":     initialPass,
+		"fullName":     "Bob Account",
+		"businessName": "Bob Workspace",
+	})
+	if regBob.Code != http.StatusCreated {
+		t.Fatalf("register bob failed: %d (%s)", regBob.Code, regBob.Body.String())
+	}
+	var bobAuth authResponseEnvelope
+	if err := json.NewDecoder(regBob.Body).Decode(&bobAuth); err != nil {
+		t.Fatalf("decode bob register: %v", err)
+	}
+
+	// Fetch Alice and Bob memberships (/api/v1/me) to obtain their business IDs.
+	meAliceRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceAuth2.Data.AccessToken, nil)
+	if meAliceRec.Code != http.StatusOK {
+		t.Fatalf("GET /me alice failed: %d", meAliceRec.Code)
+	}
+	var meAlice meResponseEnvelope
+	if err := json.NewDecoder(meAliceRec.Body).Decode(&meAlice); err != nil {
+		t.Fatalf("decode me alice: %v", err)
+	}
+	if len(meAlice.Data.Memberships) == 0 {
+		t.Fatalf("expected alice business membership")
+	}
+	aliceBusinessID := meAlice.Data.Memberships[0].BusinessID
+
+	meBobRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobAuth.Data.AccessToken, nil)
+	if meBobRec.Code != http.StatusOK {
+		t.Fatalf("GET /me bob failed: %d", meBobRec.Code)
+	}
+	var meBob meResponseEnvelope
+	if err := json.NewDecoder(meBobRec.Body).Decode(&meBob); err != nil {
+		t.Fatalf("decode me bob: %v", err)
+	}
+	bobBusinessID := meBob.Data.Memberships[0].BusinessID
+
+	// 1. PATCH /api/v1/me profile update & validation.
+	patchBad := doRequest(t, handler, http.MethodPatch, "/api/v1/me", aliceAuth2.Data.AccessToken, map[string]any{
+		"fullName": "   ",
+	})
+	if patchBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on blank fullName, got %d (%s)", patchBad.Code, patchBad.Body.String())
+	}
+
+	patchOK := doRequest(t, handler, http.MethodPatch, "/api/v1/me", aliceAuth2.Data.AccessToken, map[string]any{
+		"fullName": "Alice Updated Name",
+		"mobile":   "+91 9876543210",
+	})
+	if patchOK.Code != http.StatusOK {
+		t.Fatalf("PATCH /me failed: %d (%s)", patchOK.Code, patchOK.Body.String())
+	}
+	var patchedUser struct {
+		Data identity.User `json:"data"`
+	}
+	if err := json.NewDecoder(patchOK.Body).Decode(&patchedUser); err != nil {
+		t.Fatalf("decode patched user: %v", err)
+	}
+	if patchedUser.Data.FullName != "Alice Updated Name" || patchedUser.Data.Mobile == nil || *patchedUser.Data.Mobile != "+91 9876543210" {
+		t.Fatalf("unexpected patched user: %+v", patchedUser.Data)
+	}
+
+	// 2. Sessions list + cross-user revocation isolation + revoke-others.
+	sessionsRec := doRequestWithCookies(t, handler, http.MethodGet, "/api/v1/me/sessions", aliceAuth2.Data.AccessToken, nil, aliceSession2Cookies, "")
+	if sessionsRec.Code != http.StatusOK {
+		t.Fatalf("GET /me/sessions failed: %d (%s)", sessionsRec.Code, sessionsRec.Body.String())
+	}
+	var sessionsPayload struct {
+		Data struct {
+			Sessions []identity.SessionSummary `json:"sessions"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(sessionsRec.Body).Decode(&sessionsPayload); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	if len(sessionsPayload.Data.Sessions) < 2 {
+		t.Fatalf("expected at least 2 sessions, got %d", len(sessionsPayload.Data.Sessions))
+	}
+	var currentCount int
+	var otherAliceSessionID string
+	for _, s := range sessionsPayload.Data.Sessions {
+		if s.IsCurrent {
+			currentCount++
+		} else {
+			otherAliceSessionID = s.ID
+		}
+	}
+	if currentCount != 1 || otherAliceSessionID == "" {
+		t.Fatalf("expected 1 current session and 1 other session, got currentCount=%d other=%q", currentCount, otherAliceSessionID)
+	}
+
+	// Bob must not be able to revoke Alice's session (should yield 404).
+	bobDeleteAliceSession := doRequest(t, handler, http.MethodDelete, "/api/v1/me/sessions/"+otherAliceSessionID, bobAuth.Data.AccessToken, nil)
+	if bobDeleteAliceSession.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when Bob tries to revoke Alice session, got %d", bobDeleteAliceSession.Code)
+	}
+
+	revokeOthersRec := doRequestWithCookies(t, handler, http.MethodPost, "/api/v1/me/sessions/revoke-others", aliceAuth2.Data.AccessToken, nil, aliceSession2Cookies, "")
+	if revokeOthersRec.Code != http.StatusOK {
+		t.Fatalf("POST /me/sessions/revoke-others failed: %d (%s)", revokeOthersRec.Code, revokeOthersRec.Body.String())
+	}
+	var revokeOthersResp struct {
+		Data struct {
+			RevokedCount int64 `json:"revokedCount"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(revokeOthersRec.Body).Decode(&revokeOthersResp); err != nil {
+		t.Fatalf("decode revoke others: %v", err)
+	}
+	if revokeOthersResp.Data.RevokedCount != 1 {
+		t.Fatalf("expected revokedCount=1, got %d", revokeOthersResp.Data.RevokedCount)
+	}
+
+	// 3. Change password preserves current session & enforces new password.
+	badPassRec := doRequestWithCookies(t, handler, http.MethodPost, "/api/v1/auth/change-password", aliceAuth2.Data.AccessToken, map[string]any{
+		"currentPassword": "WrongPassword!1",
+		"newPassword":     updatedPass,
+	}, aliceSession2Cookies, "")
+	if badPassRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong current password, got %d (%s)", badPassRec.Code, badPassRec.Body.String())
+	}
+
+	okPassRec := doRequestWithCookies(t, handler, http.MethodPost, "/api/v1/auth/change-password", aliceAuth2.Data.AccessToken, map[string]any{
+		"currentPassword": initialPass,
+		"newPassword":     updatedPass,
+	}, aliceSession2Cookies, "")
+	if okPassRec.Code != http.StatusOK {
+		t.Fatalf("change password failed: %d (%s)", okPassRec.Code, okPassRec.Body.String())
+	}
+
+	// Old password must now fail login; new password must succeed.
+	oldLogin := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"email":    aliceEmail,
+		"password": initialPass,
+	})
+	if oldLogin.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old password login to fail, got %d", oldLogin.Code)
+	}
+	newLogin := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"email":    aliceEmail,
+		"password": updatedPass,
+	})
+	if newLogin.Code != http.StatusOK {
+		t.Fatalf("expected new password login to succeed, got %d (%s)", newLogin.Code, newLogin.Body.String())
+	}
+
+	// 4. Tenant-scoped support tickets & cross-tenant isolation.
+	createTicketRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBusinessID+"/support-tickets", aliceAuth2.Data.AccessToken, map[string]any{
+		"subject":     "Invoice numbering check",
+		"category":    "invoices",
+		"priority":    "normal",
+		"email":       aliceEmail,
+		"reference":   "INV-2026-01",
+		"description": "Need confirmation about FY prefix reset for April invoices in Mumbai branch.",
+	})
+	if createTicketRec.Code != http.StatusCreated {
+		t.Fatalf("POST support-tickets failed: %d (%s)", createTicketRec.Code, createTicketRec.Body.String())
+	}
+	var createdTicketResp struct {
+		Data support.SupportTicket `json:"data"`
+	}
+	if err := json.NewDecoder(createTicketRec.Body).Decode(&createdTicketResp); err != nil {
+		t.Fatalf("decode created ticket: %v", err)
+	}
+	if createdTicketResp.Data.BusinessID != aliceBusinessID || !strings.HasPrefix(createdTicketResp.Data.TicketNumber, "SUP-") {
+		t.Fatalf("unexpected created ticket: %+v", createdTicketResp.Data)
+	}
+
+	listAliceTickets := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBusinessID+"/support-tickets", aliceAuth2.Data.AccessToken, nil)
+	if listAliceTickets.Code != http.StatusOK {
+		t.Fatalf("GET alice support-tickets failed: %d", listAliceTickets.Code)
+	}
+	var aliceTicketsResp struct {
+		Data struct {
+			Tickets []support.SupportTicket `json:"tickets"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(listAliceTickets.Body).Decode(&aliceTicketsResp); err != nil {
+		t.Fatalf("decode alice tickets: %v", err)
+	}
+	if len(aliceTicketsResp.Data.Tickets) != 1 || aliceTicketsResp.Data.Tickets[0].ID != createdTicketResp.Data.ID {
+		t.Fatalf("expected 1 ticket for Alice, got %+v", aliceTicketsResp.Data.Tickets)
+	}
+
+	// Cross-tenant isolation: Alice cannot read Bob's support tickets, and Bob does not see Alice's.
+	aliceCrossTickets := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+bobBusinessID+"/support-tickets", aliceAuth2.Data.AccessToken, nil)
+	if aliceCrossTickets.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-tenant support-tickets access, got %d", aliceCrossTickets.Code)
+	}
+	bobTickets := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+bobBusinessID+"/support-tickets", bobAuth.Data.AccessToken, nil)
+	if bobTickets.Code != http.StatusOK {
+		t.Fatalf("GET bob support-tickets failed: %d", bobTickets.Code)
+	}
+	var bobTicketsResp struct {
+		Data struct {
+			Tickets []support.SupportTicket `json:"tickets"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(bobTickets.Body).Decode(&bobTicketsResp); err != nil {
+		t.Fatalf("decode bob tickets: %v", err)
+	}
+	if len(bobTicketsResp.Data.Tickets) != 0 {
+		t.Fatalf("expected 0 support tickets for Bob, got %d", len(bobTicketsResp.Data.Tickets))
+	}
+
+	// 5. Public contact inquiry validation & persistence.
+	badContact := doRequest(t, handler, http.MethodPost, "/api/v1/contact", "", map[string]any{
+		"name":         "A",
+		"email":        "bad",
+		"businessName": "X",
+		"subject":      "",
+		"message":      "short",
+	})
+	if badContact.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on invalid contact payload, got %d (%s)", badContact.Code, badContact.Body.String())
+	}
+
+	okContact := doRequest(t, handler, http.MethodPost, "/api/v1/contact", "", map[string]any{
+		"name":         "Rohan Mehta",
+		"email":        "rohan@mehtaexports.in",
+		"businessName": "Mehta Exports",
+		"subject":      "Custom GST onboarding",
+		"message":      "We process 400 wholesale invoices monthly and want multi-staff setup details.",
+	})
+	if okContact.Code != http.StatusCreated {
+		t.Fatalf("POST /contact failed: %d (%s)", okContact.Code, okContact.Body.String())
+	}
+	var contactResp struct {
+		Data support.ContactInquiryResult `json:"data"`
+	}
+	if err := json.NewDecoder(okContact.Body).Decode(&contactResp); err != nil {
+		t.Fatalf("decode contact response: %v", err)
+	}
+	if !strings.HasPrefix(contactResp.Data.ReferenceCode, "AIB-") || contactResp.Data.ID == "" {
+		t.Fatalf("unexpected contact inquiry response: %+v", contactResp.Data)
+	}
 }

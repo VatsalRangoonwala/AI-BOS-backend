@@ -245,6 +245,50 @@ func TestLoadFromValidatesRazorpaySettings(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesStorageSettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":            "local",
+		"STORAGE_PROVIDER":   "s3",
+		"STORAGE_ENDPOINT":   "s3.eu-central-003.backblazeb2.com",
+		"STORAGE_REGION":     "eu-central-003",
+		"STORAGE_BUCKET":     "aibos-files-test",
+		"STORAGE_ACCESS_KEY": "b2-key-id",
+		"STORAGE_SECRET_KEY": "b2-secret-do-not-leak",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() storage error = %v", err)
+	}
+	if !cfg.Storage.Enabled() {
+		t.Fatalf("expected Storage.Enabled() = true")
+	}
+	if cfg.Storage.Endpoint != "https://s3.eu-central-003.backblazeb2.com" || cfg.Storage.Region != "eu-central-003" {
+		t.Fatalf("unexpected storage endpoint/region: %+v", cfg.Storage)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":             "production",
+		"DATABASE_URL":        "postgres://aibos:secret@db.example.com:5432/aibos?sslmode=verify-full",
+		"REDIS_URL":           "rediss://:secret@redis.example.com:6379/0",
+		"FRONTEND_ORIGINS":    "https://app.example.com",
+		"JWT_SECRET":          "a-secure-production-jwt-secret-key-32-chars-long",
+		"STORAGE_PROVIDER":    "s3",
+		"STORAGE_ENDPOINT":    "http://s3.example.com",
+		"STORAGE_ACCESS_KEY":  "ak-do-not-print",
+		"STORAGE_SECRET_KEY":  "sk-do-not-print",
+		"STORAGE_PRESIGN_TTL": "200h",
+	}))
+	if err == nil || strings.Contains(err.Error(), "ak-do-not-print") || strings.Contains(err.Error(), "sk-do-not-print") {
+		t.Fatalf("expected storage validation error without secret leak, got %v", err)
+	}
+	for _, want := range []string{"STORAGE_ENDPOINT", "STORAGE_BUCKET", "STORAGE_PRESIGN_TTL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

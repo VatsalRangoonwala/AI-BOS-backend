@@ -114,6 +114,8 @@ The committed `.env.example` contains local-only values. The application does no
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Razorpay API credentials (local uses deterministic stub when key/secret unset) and webhook HMAC secret | None |
 | `RAZORPAY_BASE_URL`, `RAZORPAY_HTTP_TIMEOUT`, `SUBSCRIPTION_RECONCILE_INTERVAL` | Razorpay API endpoint, HTTP timeout, and worker subscription reconciliation cadence | `https://api.razorpay.com/v1` / `10s` / `5m` |
 | `RAZORPAY_PRO_PLAN_ID`, `RAZORPAY_PREMIUM_PLAN_ID` | Optional Razorpay dashboard plan ID overrides for `pro` and `premium` plans | None |
+| `STORAGE_PROVIDER`, `STORAGE_ENDPOINT`, `STORAGE_REGION`, `STORAGE_BUCKET` | Private S3-compatible object storage (Backblaze B2 / Cloudflare R2 / MinIO; `R2_*` aliases also accepted; local uses metadata-only when unset) | `local` / None |
+| `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_HTTP_TIMEOUT`, `STORAGE_PRESIGN_TTL` | S3-compatible storage credentials, request timeout, and signed download URL TTL | None / `15s` / `15m` |
 
 `APP_ENV` is always required. `DATABASE_URL`, `REDIS_URL`, and `FRONTEND_ORIGINS` receive defaults only when it is explicitly `local`; they are required in every other environment. Production also requires PostgreSQL TLS, a `rediss://` Redis URL, and HTTPS frontend origins. Wildcard CORS origins are rejected. Connection URLs may contain credentials and must never be printed or committed.
 

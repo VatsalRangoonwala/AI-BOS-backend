@@ -1,9 +1,11 @@
 package identity
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/businesses"
@@ -48,8 +50,19 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		protected.Use(httpserver.Authenticate(jwtSecret))
 		protected.Use(httpserver.RequireAuth)
 		protected.Post("/logout", h.Logout)
+		protected.Post("/change-password", h.ChangePassword)
 	})
 
+	return r
+}
+
+func (h *Handler) MeRoutes() chi.Router {
+	r := chi.NewRouter()
+	r.Get("/", h.GetMe)
+	r.Patch("/", h.UpdateMe)
+	r.Get("/sessions", h.ListSessions)
+	r.Post("/sessions/revoke-others", h.RevokeOtherSessions)
+	r.Delete("/sessions/{sessionId}", h.RevokeSession)
 	return r
 }
 
@@ -304,6 +317,167 @@ func (h *Handler) GetMe(w http.ResponseWriter, r *http.Request) {
 		"user":        fullUser,
 		"memberships": businessesList,
 	})
+}
+
+type updateProfilePayload struct {
+	FullName string          `json:"fullName"`
+	Mobile   json.RawMessage `json:"mobile"`
+}
+
+func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+
+	var req updateProfilePayload
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_json", "Malformed request body", nil, nil)
+		return
+	}
+
+	input := UpdateProfileInput{FullName: req.FullName}
+	if len(req.Mobile) > 0 {
+		input.MobileProvided = true
+		if !bytes.Equal(bytes.TrimSpace(req.Mobile), []byte("null")) {
+			var m string
+			if err := json.Unmarshal(req.Mobile, &m); err != nil {
+				httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_request", "mobile must be a string or null", nil, nil)
+				return
+			}
+			input.Mobile = &m
+		}
+	}
+
+	meta := RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+	updated, err := h.identityService.UpdateProfile(r.Context(), user.ID, input, meta)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			httpserver.RespondError(w, r, http.StatusNotFound, "user_not_found", "User record not found", nil, nil)
+			return
+		}
+		httpserver.RespondError(w, r, http.StatusUnprocessableEntity, "validation_failed", err.Error(), nil, nil)
+		return
+	}
+
+	httpserver.RespondJSON(w, r, http.StatusOK, updated)
+}
+
+type changePasswordPayload struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	var req changePasswordPayload
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req.CurrentPassword == "" || req.NewPassword == "" {
+		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "currentPassword and newPassword are required", nil, nil)
+		return
+	}
+
+	refreshToken := ""
+	if cookie, err := r.Cookie("aibos_refresh_token"); err == nil {
+		refreshToken = cookie.Value
+	}
+	meta := RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+
+	err := h.identityService.ChangePassword(r.Context(), user.ID, req.CurrentPassword, req.NewPassword, refreshToken, meta)
+	if err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			httpserver.RespondError(w, r, http.StatusUnauthorized, "invalid_credentials", "Current password is incorrect", nil, map[string]string{"currentPassword": "incorrect password"})
+			return
+		}
+		if errors.Is(err, ErrPasswordTooShort) {
+			httpserver.RespondError(w, r, http.StatusUnprocessableEntity, "password_too_short", "Password must be at least 8 characters", nil, map[string]string{"newPassword": "minimum 8 characters"})
+			return
+		}
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to change password", nil, nil)
+		return
+	}
+
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "Password updated successfully"})
+}
+
+func (h *Handler) ListSessions(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	refreshToken := ""
+	if cookie, err := r.Cookie("aibos_refresh_token"); err == nil {
+		refreshToken = cookie.Value
+	}
+	sessions, err := h.identityService.ListSessions(r.Context(), user.ID, refreshToken)
+	if err != nil {
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to list active sessions", nil, nil)
+		return
+	}
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (h *Handler) RevokeSession(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	meta := RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+	if err := h.identityService.RevokeSession(r.Context(), user.ID, sessionID, meta); err != nil {
+		if errors.Is(err, ErrSessionNotFound) {
+			httpserver.RespondError(w, r, http.StatusNotFound, "not_found", "Session not found", nil, nil)
+			return
+		}
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to revoke session", nil, nil)
+		return
+	}
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "Session revoked"})
+}
+
+func (h *Handler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	refreshToken := ""
+	if cookie, err := r.Cookie("aibos_refresh_token"); err == nil {
+		refreshToken = cookie.Value
+	}
+	meta := RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+	count, err := h.identityService.RevokeOtherSessions(r.Context(), user.ID, refreshToken, meta)
+	if err != nil {
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to revoke other sessions", nil, nil)
+		return
+	}
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]int64{"revokedCount": count})
 }
 
 func (h *Handler) setSessionCookies(w http.ResponseWriter, tokens *AuthTokens) {

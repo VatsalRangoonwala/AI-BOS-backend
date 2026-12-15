@@ -286,13 +286,28 @@ func (h *Handler) DownloadPDF(w http.ResponseWriter, r *http.Request) {
 	}
 	invoiceID := chi.URLParam(r, "invoiceId")
 
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "url" {
+		res, err := h.service.GetPDFDownloadURL(r.Context(), tenant.BusinessID, invoiceID)
+		if err != nil {
+			respondServiceError(w, r, err, "Failed to generate signed invoice PDF URL")
+			return
+		}
+		httpserver.RespondJSON(w, r, http.StatusOK, res)
+		return
+	}
+	if format != "" && format != "pdf" {
+		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_request", "format must be pdf or url", nil, nil)
+		return
+	}
+
 	inv, pdfBytes, err := h.service.RenderPDF(r.Context(), tenant.BusinessID, invoiceID)
 	if err != nil {
 		respondServiceError(w, r, err, "Failed to generate invoice PDF")
 		return
 	}
 
-	filename := sanitizePDFFilename(inv.InvoiceNumber) + ".pdf"
+	filename := SanitizePDFFilename(inv.InvoiceNumber) + ".pdf"
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -324,20 +339,6 @@ func (h *Handler) ShareInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpserver.RespondJSON(w, r, http.StatusOK, res)
-}
-
-func sanitizePDFFilename(raw string) string {
-	var b strings.Builder
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			b.WriteByte(c)
-		}
-	}
-	if b.Len() == 0 {
-		return "invoice"
-	}
-	return b.String()
 }
 
 func extractTenantAndUser(w http.ResponseWriter, r *http.Request) (authctx.TenantContext, authctx.AuthUser, bool) {
@@ -417,6 +418,8 @@ func respondServiceError(w http.ResponseWriter, r *http.Request, err error, fall
 		httpserver.RespondError(w, r, http.StatusConflict, "version_conflict", err.Error(), nil, nil)
 	case errors.Is(err, ErrIdempotencyConflict):
 		httpserver.RespondError(w, r, http.StatusConflict, "idempotency_conflict", err.Error(), nil, nil)
+	case errors.Is(err, ErrStorageUnavailable):
+		httpserver.RespondError(w, r, http.StatusServiceUnavailable, "storage_unavailable", err.Error(), nil, nil)
 	default:
 		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", fallbackMsg, nil, nil)
 	}

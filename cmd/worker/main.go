@@ -19,6 +19,7 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/logging"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/storage"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 )
 
@@ -78,6 +79,11 @@ func run(bootstrapLogger *slog.Logger) error {
 	}
 
 	invoiceRepo := invoices.NewRepository(database.RawPool())
+	objectStore, err := storage.New(cfg.Storage)
+	if err != nil {
+		return err
+	}
+	invoiceRepo.SetObjectStore(objectStore)
 	paymentRepo := payments.NewRepository(database.RawPool())
 	analyticsCache := analytics.NewRedisCache(cache.RawClient(), cfg.Analytics.CacheTTL)
 	isLocalOrTest := cfg.App.Environment == config.EnvironmentLocal || cfg.App.Environment == config.EnvironmentTest

@@ -58,7 +58,12 @@ POST   /auth/refresh
 POST   /auth/verify-email
 POST   /auth/forgot-password
 POST   /auth/reset-password
+POST   /auth/change-password
 GET    /me
+PATCH  /me
+GET    /me/sessions
+DELETE /me/sessions/{sessionId}
+POST   /me/sessions/revoke-others
 GET    /businesses
 POST   /businesses
 GET    /businesses/{businessId}
@@ -155,6 +160,9 @@ PATCH  /businesses/{businessId}/notification-preferences
 GET    /businesses/{businessId}/notification-deliveries
 GET    /businesses/{businessId}/outbox-events
 POST   /businesses/{businessId}/outbox-events/{eventId}/replay
+GET    /businesses/{businessId}/support-tickets
+POST   /businesses/{businessId}/support-tickets
+POST   /contact
 POST   /webhooks/razorpay
 ```
 

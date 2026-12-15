@@ -31,6 +31,7 @@ type SubRouters struct {
 	Conversations           chi.Router
 	Assistant               chi.Router
 	Subscription            chi.Router
+	SupportTickets          chi.Router
 	AnalyticsInvalidator    AnalyticsInvalidator
 }
 
@@ -117,6 +118,9 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 		}
 		if h.subRouters.Subscription != nil {
 			b.Mount("/subscription", h.subRouters.Subscription)
+		}
+		if h.subRouters.SupportTickets != nil {
+			b.Mount("/support-tickets", h.subRouters.SupportTickets)
 		}
 	})
 

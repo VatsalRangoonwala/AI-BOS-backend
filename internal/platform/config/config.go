@@ -30,6 +30,26 @@ type Config struct {
 	Notification NotificationConfig
 	AI           AIConfig
 	Razorpay     RazorpayConfig
+	Storage      StorageConfig
+}
+
+type StorageConfig struct {
+	Provider    string
+	Endpoint    string
+	Region      string
+	Bucket      string
+	AccessKey   string
+	SecretKey   string
+	HTTPTimeout time.Duration
+	PresignTTL  time.Duration
+}
+
+func (c StorageConfig) Enabled() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Provider), "s3") &&
+		strings.TrimSpace(c.Endpoint) != "" &&
+		strings.TrimSpace(c.Bucket) != "" &&
+		strings.TrimSpace(c.AccessKey) != "" &&
+		strings.TrimSpace(c.SecretKey) != ""
 }
 
 type RazorpayConfig struct {
@@ -286,6 +306,7 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			ProPlanID:         valueOrDefault(lookup, "RAZORPAY_PRO_PLAN_ID", ""),
 			PremiumPlanID:     valueOrDefault(lookup, "RAZORPAY_PREMIUM_PLAN_ID", ""),
 		},
+		Storage: loadStorageConfig(lookup, &validationErrors),
 	}
 
 	validate(&cfg, &validationErrors)
@@ -476,6 +497,7 @@ func validate(cfg *Config, validationErrors *[]error) {
 	if (cfg.Razorpay.KeyID != "") != (cfg.Razorpay.KeySecret != "") {
 		*validationErrors = append(*validationErrors, fmt.Errorf("RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured together"))
 	}
+	validateStorage(&cfg.Storage, cfg.App.Environment, validationErrors)
 
 	if cfg.HTTP.MaxBodyBytes <= 0 {
 		*validationErrors = append(*validationErrors, fmt.Errorf("HTTP_MAX_BODY_BYTES must be greater than zero"))
@@ -548,5 +570,86 @@ func validateHTTPURL(key, value string, environment Environment, validationError
 	}
 	if environment == EnvironmentProduction && parsed.Scheme != "https" {
 		*validationErrors = append(*validationErrors, fmt.Errorf("%s must use HTTPS in production", key))
+	}
+}
+
+func firstNonEmpty(lookup LookupFunc, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := lookup(k); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func normalizeStorageEndpoint(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		return "https://" + trimmed
+	}
+	return trimmed
+}
+
+func loadStorageConfig(lookup LookupFunc, validationErrors *[]error) StorageConfig {
+	endpoint := normalizeStorageEndpoint(firstNonEmpty(lookup, "STORAGE_ENDPOINT", "R2_ENDPOINT"))
+	bucket := firstNonEmpty(lookup, "STORAGE_BUCKET", "R2_BUCKET")
+	accessKey := firstNonEmpty(lookup, "STORAGE_ACCESS_KEY", "R2_ACCESS_KEY")
+	secretKey := firstNonEmpty(lookup, "STORAGE_SECRET_KEY", "R2_SECRET_KEY")
+	region := firstNonEmpty(lookup, "STORAGE_REGION", "R2_REGION")
+	if region == "" {
+		region = "auto"
+	}
+	provider := strings.ToLower(firstNonEmpty(lookup, "STORAGE_PROVIDER"))
+	if provider == "" {
+		if endpoint != "" || bucket != "" || accessKey != "" || secretKey != "" {
+			provider = "s3"
+		} else {
+			provider = "local"
+		}
+	}
+	return StorageConfig{
+		Provider:    provider,
+		Endpoint:    endpoint,
+		Region:      region,
+		Bucket:      bucket,
+		AccessKey:   accessKey,
+		SecretKey:   secretKey,
+		HTTPTimeout: parseDuration(lookup, "STORAGE_HTTP_TIMEOUT", "15s", validationErrors),
+		PresignTTL:  parseDuration(lookup, "STORAGE_PRESIGN_TTL", "15m", validationErrors),
+	}
+}
+
+func validateStorage(cfg *StorageConfig, environment Environment, validationErrors *[]error) {
+	if cfg.Provider != "local" && cfg.Provider != "s3" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_PROVIDER must be one of local, s3"))
+	}
+	positiveDuration("STORAGE_HTTP_TIMEOUT", cfg.HTTPTimeout, validationErrors)
+	positiveDuration("STORAGE_PRESIGN_TTL", cfg.PresignTTL, validationErrors)
+	if cfg.PresignTTL > 7*24*time.Hour {
+		*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_PRESIGN_TTL must not exceed 168h"))
+	}
+
+	anySet := cfg.Endpoint != "" || cfg.Bucket != "" || cfg.AccessKey != "" || cfg.SecretKey != ""
+	if cfg.Provider == "s3" || anySet {
+		if cfg.Endpoint == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_ENDPOINT is required when S3 storage is enabled"))
+		} else {
+			validateHTTPURL("STORAGE_ENDPOINT", cfg.Endpoint, environment, validationErrors)
+		}
+		if cfg.Region == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_REGION must not be empty"))
+		}
+		if cfg.Bucket == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_BUCKET is required when S3 storage is enabled"))
+		}
+		if cfg.AccessKey == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_ACCESS_KEY is required when S3 storage is enabled"))
+		}
+		if cfg.SecretKey == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_SECRET_KEY is required when S3 storage is enabled"))
+		}
 	}
 }
