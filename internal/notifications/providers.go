@@ -32,6 +32,7 @@ type WhatsAppMessage struct {
 }
 
 type SMSMessage struct {
+	From           string
 	To             string
 	Body           string
 	IdempotencyKey string
@@ -116,7 +117,9 @@ func NewProviderBundle(cfg config.NotificationConfig, isLocalOrTest bool) Provid
 	}
 
 	var smsSender SMSSender
-	if isLocalOrTest {
+	if strings.TrimSpace(cfg.SMSEndpoint) != "" {
+		smsSender = NewHTTPSMSSender(cfg.SMSEndpoint, cfg.SMSAPIKey, cfg.SMSFrom, httpClient)
+	} else if isLocalOrTest {
 		smsSender = LocalNoopSender{}
 	} else {
 		smsSender = UnconfiguredSender{Provider: "sms"}
@@ -340,4 +343,108 @@ func normalizeWhatsAppRecipient(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+// HTTPSMSSender dispatches SMS messages over a configurable JSON HTTP webhook/gateway.
+type HTTPSMSSender struct {
+	endpoint string
+	apiKey   string
+	from     string
+	client   *http.Client
+}
+
+// NewHTTPSMSSender constructs a generic HTTP SMS gateway client.
+func NewHTTPSMSSender(endpoint, apiKey, from string, client *http.Client) *HTTPSMSSender {
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	return &HTTPSMSSender{
+		endpoint: strings.TrimSpace(endpoint),
+		apiKey:   strings.TrimSpace(apiKey),
+		from:     strings.TrimSpace(from),
+		client:   client,
+	}
+}
+
+func (s *HTTPSMSSender) SendSMS(ctx context.Context, msg SMSMessage) (SendResult, error) {
+	to := strings.TrimSpace(msg.To)
+	if to == "" {
+		return SendResult{}, &ProviderError{Provider: "http_sms", Permanent: true, Message: "recipient phone is required"}
+	}
+	textBody := strings.TrimSpace(msg.Body)
+	if textBody == "" {
+		return SendResult{}, &ProviderError{Provider: "http_sms", Permanent: true, Message: "message body is required"}
+	}
+
+	payload := map[string]any{
+		"to":   to,
+		"body": textBody,
+	}
+	from := strings.TrimSpace(msg.From)
+	if from == "" {
+		from = s.from
+	}
+	if from != "" {
+		payload["from"] = from
+	}
+	if msg.IdempotencyKey != "" {
+		payload["idempotencyKey"] = msg.IdempotencyKey
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "http_sms", Permanent: true, Message: "marshal request", Err: err}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "http_sms", Permanent: true, Message: "build request", Err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if s.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.apiKey)
+	}
+	if msg.IdempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", msg.IdempotencyKey)
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "http_sms", Permanent: false, Message: "request failed", Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var parsed struct {
+			ID          string `json:"id"`
+			MessageID   string `json:"messageId"`
+			MessageIDSn string `json:"message_id"`
+			SID         string `json:"sid"`
+		}
+		_ = json.Unmarshal(respBytes, &parsed)
+		msgID := parsed.ID
+		if msgID == "" {
+			msgID = parsed.MessageID
+		}
+		if msgID == "" {
+			msgID = parsed.MessageIDSn
+		}
+		if msgID == "" {
+			msgID = parsed.SID
+		}
+		return SendResult{Provider: "http_sms", ProviderMessageID: msgID}, nil
+	}
+
+	permanent := resp.StatusCode >= 400 &&
+		resp.StatusCode < 500 &&
+		resp.StatusCode != http.StatusTooManyRequests &&
+		resp.StatusCode != http.StatusRequestTimeout
+	return SendResult{}, &ProviderError{
+		Provider:  "http_sms",
+		Status:    resp.StatusCode,
+		Message:   fmt.Sprintf("HTTP %d", resp.StatusCode),
+		Permanent: permanent,
+	}
 }

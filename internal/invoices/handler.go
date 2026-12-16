@@ -33,7 +33,7 @@ func (h *Handler) Routes() chi.Router {
 	r.Get("/{invoiceId}", h.GetInvoice)
 	r.Patch("/{invoiceId}", h.UpdateInvoice)
 	r.Post("/{invoiceId}/issue", h.IssueInvoice)
-	r.Post("/{invoiceId}/void", h.VoidInvoice)
+	r.With(httpserver.RequireTenantRole("owner")).Post("/{invoiceId}/void", h.VoidInvoice)
 	r.Get("/{invoiceId}/pdf", h.DownloadPDF)
 	r.Post("/{invoiceId}/share", h.ShareInvoice)
 

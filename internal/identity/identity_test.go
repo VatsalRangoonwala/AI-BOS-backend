@@ -745,3 +745,196 @@ func TestIdentityHandlerCookiesAndCSRF(t *testing.T) {
 		t.Fatalf("expected all 3 auth/csrf cookies cleared on logout, cleared=%d", clearedCount)
 	}
 }
+
+type fakeBizInviteStore struct {
+	listBizFn   func(ctx context.Context, userID string) ([]businesses.UserBusinessSummary, error)
+	listInvFn   func(ctx context.Context, userID string) ([]businesses.PendingInvitation, error)
+	acceptInvFn func(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error)
+}
+
+func (f *fakeBizInviteStore) CreateBusinessWithMember(context.Context, *businesses.Business, string) error {
+	return nil
+}
+func (f *fakeBizInviteStore) GetBusinessByID(context.Context, string, string) (*businesses.Business, string, error) {
+	return nil, "", businesses.ErrBusinessNotFound
+}
+func (f *fakeBizInviteStore) UpdateBusiness(context.Context, string, string, businesses.UpdateBusinessInput) (*businesses.Business, error) {
+	return nil, nil
+}
+func (f *fakeBizInviteStore) ListBusinessesForUser(ctx context.Context, userID string) ([]businesses.UserBusinessSummary, error) {
+	if f.listBizFn != nil {
+		return f.listBizFn(ctx, userID)
+	}
+	return nil, nil
+}
+func (f *fakeBizInviteStore) ListPendingInvitationsForUser(ctx context.Context, userID string) ([]businesses.PendingInvitation, error) {
+	if f.listInvFn != nil {
+		return f.listInvFn(ctx, userID)
+	}
+	return nil, nil
+}
+func (f *fakeBizInviteStore) AcceptInvitation(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error) {
+	if f.acceptInvFn != nil {
+		return f.acceptInvFn(ctx, userID, invitationID, idempotencyKey, meta)
+	}
+	return nil, businesses.ErrInvitationNotFound
+}
+func (f *fakeBizInviteStore) ListMembers(context.Context, string, string) ([]businesses.MemberDetail, error) {
+	return nil, nil
+}
+func (f *fakeBizInviteStore) InviteMember(context.Context, string, string, string, string) (*businesses.MemberDetail, error) {
+	return nil, nil
+}
+func (f *fakeBizInviteStore) UpdateMember(context.Context, string, string, string, *string, *string) (*businesses.MemberDetail, error) {
+	return nil, nil
+}
+func (f *fakeBizInviteStore) RemoveMember(context.Context, string, string, string) error {
+	return nil
+}
+
+func TestMeInvitationsHandlerAndErrorMapping(t *testing.T) {
+	t.Parallel()
+
+	jwtSecret := []byte("identity-invitations-test-secret-32-bytes")
+	userID := uuid.NewString()
+	bizID := uuid.NewString()
+	invID := uuid.NewString()
+	otherInvID := uuid.NewString()
+	suspendedInvID := uuid.NewString()
+	acceptedInvID := uuid.NewString()
+
+	userToken, err := security.GenerateAccessToken(userID, "carol@example.com", jwtSecret, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+
+	bizStore := &fakeBizInviteStore{
+		listInvFn: func(_ context.Context, uid string) ([]businesses.PendingInvitation, error) {
+			if uid != userID {
+				return nil, nil
+			}
+			now := time.Now().UTC()
+			return []businesses.PendingInvitation{{
+				ID:           invID,
+				BusinessID:   bizID,
+				BusinessName: "Alice Bakery",
+				Role:         "staff",
+				Status:       "invited",
+				InvitedAt:    &now,
+				CreatedAt:    now,
+			}}, nil
+		},
+		acceptInvFn: func(_ context.Context, uid, invitationID string, idempotencyKey *string, _ businesses.RequestMeta) (*businesses.MemberDetail, error) {
+			if uid != userID {
+				return nil, businesses.ErrInvitationNotFound
+			}
+			switch invitationID {
+			case invID:
+				return &businesses.MemberDetail{
+					ID:         invID,
+					BusinessID: bizID,
+					UserID:     userID,
+					Role:       "staff",
+					Status:     "active",
+					User:       businesses.UserSummary{ID: userID, Email: "carol@example.com", FullName: "Carol", Status: "active"},
+				}, nil
+			case suspendedInvID:
+				return nil, businesses.ErrBusinessSuspended
+			case acceptedInvID:
+				return nil, businesses.ErrInvitationNotPending
+			case otherInvID:
+				return nil, businesses.ErrInvitationNotFound
+			default:
+				return nil, businesses.ErrInvitationNotFound
+			}
+		},
+	}
+
+	userStore := newFakeUserStore()
+	idSvc := identity.NewService(userStore, bizStore, &recordingAudit{}, jwtSecret, 15*time.Minute, 24*time.Hour)
+	bizSvc := businesses.NewService(bizStore, &recordingAudit{})
+	h := identity.NewHandler(idSvc, bizSvc, nil, false)
+
+	r := chi.NewRouter()
+	r.Group(func(me chi.Router) {
+		me.Use(httpserver.Authenticate(jwtSecret))
+		me.Use(httpserver.RequireAuth)
+		me.Use(httpserver.RequireCSRFForCookies)
+		me.Mount("/api/v1/me", h.MeRoutes())
+	})
+
+	// Unauthenticated blocked
+	unauthRec := httptest.NewRecorder()
+	r.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/me/invitations", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth list invitations = %d, want 401", unauthRec.Code)
+	}
+
+	// List invitations
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/me/invitations", nil)
+	listReq.Header.Set("Authorization", "Bearer "+userToken)
+	listRec := httptest.NewRecorder()
+	r.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list invitations = %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listEnv struct {
+		Data struct {
+			Invitations []businesses.PendingInvitation `json:"invitations"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listEnv)
+	if len(listEnv.Data.Invitations) != 1 || listEnv.Data.Invitations[0].ID != invID {
+		t.Fatalf("unexpected invitations response: %+v", listEnv.Data.Invitations)
+	}
+
+	// Cookie mutation without CSRF blocked
+	cookieNoCSRF := httptest.NewRequest(http.MethodPost, "/api/v1/me/invitations/"+invID+"/accept", nil)
+	cookieNoCSRF.AddCookie(&http.Cookie{Name: httpserver.AccessCookieName, Value: userToken})
+	recNoCSRF := httptest.NewRecorder()
+	r.ServeHTTP(recNoCSRF, cookieNoCSRF)
+	if recNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("cookie accept without CSRF = %d, want 403", recNoCSRF.Code)
+	}
+
+	// Accept invitation succeeds
+	acceptReq := httptest.NewRequest(http.MethodPost, "/api/v1/me/invitations/"+invID+"/accept", nil)
+	acceptReq.Header.Set("Authorization", "Bearer "+userToken)
+	acceptReq.Header.Set("Idempotency-Key", "idem-accept-1")
+	acceptRec := httptest.NewRecorder()
+	r.ServeHTTP(acceptRec, acceptReq)
+	if acceptRec.Code != http.StatusOK {
+		t.Fatalf("accept invitation = %d: %s", acceptRec.Code, acceptRec.Body.String())
+	}
+	var memEnv struct {
+		Data businesses.MemberDetail `json:"data"`
+	}
+	_ = json.Unmarshal(acceptRec.Body.Bytes(), &memEnv)
+	if memEnv.Data.Status != "active" || memEnv.Data.BusinessID != bizID {
+		t.Fatalf("unexpected accepted member: %+v", memEnv.Data)
+	}
+
+	// Error mappings: 404, 403 suspended, 409 already handled, 400 bad idempotency key
+	for _, tc := range []struct {
+		id     string
+		idem   string
+		status int
+	}{
+		{otherInvID, "", http.StatusNotFound},
+		{"not-a-uuid", "", http.StatusNotFound},
+		{suspendedInvID, "", http.StatusForbidden},
+		{acceptedInvID, "", http.StatusConflict},
+		{invID, strings.Repeat("x", 129), http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/me/invitations/"+tc.id+"/accept", nil)
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		if tc.idem != "" {
+			req.Header.Set("Idempotency-Key", tc.idem)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("accept(%s) status = %d, want %d; body=%s", tc.id, rec.Code, tc.status, rec.Body.String())
+		}
+	}
+}

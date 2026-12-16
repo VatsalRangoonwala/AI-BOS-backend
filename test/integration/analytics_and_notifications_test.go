@@ -377,15 +377,19 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 		w := outbox.NewWorker(outbox.NewPostgresStore(db.RawPool()), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		notifSvc.RegisterOutboxHandlers(w)
 
-		for i := 0; i < 15; i++ {
-			processed, err := w.ProcessOnce(context.Background())
-			if err != nil {
-				t.Fatalf("worker ProcessOnce: %v", err)
-			}
-			if processed == 0 {
-				break
+		drainOutbox := func(maxBatches int) {
+			t.Helper()
+			for i := 0; i < maxBatches; i++ {
+				processed, err := w.ProcessOnce(context.Background())
+				if err != nil {
+					t.Fatalf("worker ProcessOnce: %v", err)
+				}
+				if processed == 0 {
+					break
+				}
 			}
 		}
+		drainOutbox(200)
 
 		// Notifications feed should have low_stock_alert (deduped to 1!), order_updated, payment_received, team_activity
 		listRec := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBizID+"/notifications", aliceToken, nil)
@@ -497,15 +501,7 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 		}); rec.Code != http.StatusOK {
 			t.Fatalf("share whatsapp after opt-in = %d: %s", rec.Code, rec.Body.String())
 		}
-		for i := 0; i < 10; i++ {
-			processed, err := w.ProcessOnce(context.Background())
-			if err != nil {
-				t.Fatalf("worker ProcessOnce after opt-in: %v", err)
-			}
-			if processed == 0 {
-				break
-			}
-		}
+		drainOutbox(200)
 		waDelivRec := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBizID+"/notification-deliveries?channel=whatsapp&status=sent", aliceToken, nil)
 		if waDelivRec.Code != http.StatusOK {
 			t.Fatalf("list sent whatsapp deliveries = %d: %s", waDelivRec.Code, waDelivRec.Body.String())
@@ -543,15 +539,7 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 		}); adj.Code != http.StatusOK {
 			t.Fatalf("stock adjustment = %d: %s", adj.Code, adj.Body.String())
 		}
-		for i := 0; i < 10; i++ {
-			processed, err := w.ProcessOnce(context.Background())
-			if err != nil {
-				t.Fatalf("worker ProcessOnce after stock adj: %v", err)
-			}
-			if processed == 0 {
-				break
-			}
-		}
+		drainOutbox(200)
 		lowList := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBizID+"/notifications?category=inventory", aliceToken, nil)
 		var lowListEnv notificationListEnvelope
 		_ = json.Unmarshal(lowList.Body.Bytes(), &lowListEnv)

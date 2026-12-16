@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
+	"github.com/google/uuid"
 )
 
 // Store defines business and membership persistence operations required by Service.
@@ -14,6 +15,8 @@ type Store interface {
 	GetBusinessByID(ctx context.Context, businessID string, callerUserID string) (*Business, string, error)
 	UpdateBusiness(ctx context.Context, businessID string, callerUserID string, input UpdateBusinessInput) (*Business, error)
 	ListBusinessesForUser(ctx context.Context, userID string) ([]UserBusinessSummary, error)
+	ListPendingInvitationsForUser(ctx context.Context, userID string) ([]PendingInvitation, error)
+	AcceptInvitation(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta RequestMeta) (*MemberDetail, error)
 	ListMembers(ctx context.Context, businessID string, callerUserID string) ([]MemberDetail, error)
 	InviteMember(ctx context.Context, businessID string, callerUserID string, inviteeEmail string, role string) (*MemberDetail, error)
 	UpdateMember(ctx context.Context, businessID string, callerUserID string, memberID string, newRole, newStatus *string) (*MemberDetail, error)
@@ -126,6 +129,28 @@ func (s *Service) UpdateBusiness(ctx context.Context, businessID string, callerU
 
 func (s *Service) ListUserBusinesses(ctx context.Context, userID string) ([]UserBusinessSummary, error) {
 	return s.repo.ListBusinessesForUser(ctx, userID)
+}
+
+func (s *Service) ListUserInvitations(ctx context.Context, userID string) ([]PendingInvitation, error) {
+	return s.repo.ListPendingInvitationsForUser(ctx, userID)
+}
+
+func (s *Service) AcceptInvitation(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta RequestMeta) (*MemberDetail, error) {
+	invitationID = strings.TrimSpace(invitationID)
+	if uuid.Validate(invitationID) != nil {
+		return nil, ErrInvitationNotFound
+	}
+	var normKey *string
+	if idempotencyKey != nil {
+		trimmed := strings.TrimSpace(*idempotencyKey)
+		if len(trimmed) > 128 {
+			return nil, ErrInvalidIdempotencyKey
+		}
+		if trimmed != "" {
+			normKey = &trimmed
+		}
+	}
+	return s.repo.AcceptInvitation(ctx, userID, invitationID, normKey, meta)
 }
 
 func (s *Service) ListMembers(ctx context.Context, businessID string, callerUserID string) ([]MemberDetail, error) {

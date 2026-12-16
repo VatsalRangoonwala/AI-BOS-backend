@@ -476,16 +476,99 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 		if inviteRec.Code != http.StatusCreated {
 			t.Fatalf("invite member status = %d, want 201; body = %s", inviteRec.Code, inviteRec.Body.String())
 		}
+		var inviteResp struct {
+			Data struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(inviteRec.Body.Bytes(), &inviteResp)
+		if inviteResp.Data.Status != "invited" {
+			t.Fatalf("expected invited status, got %q", inviteResp.Data.Status)
+		}
 
-		// Carol (Staff) attempts to modify business settings (owner-only operation)
-		// Note: first Carol's membership is invited, let's update Carol status to active directly or test role check
-		// Update Carol's membership status to active
-		_, err := db.RawPool().Exec(context.Background(),
-			"UPDATE memberships SET status = 'active' WHERE business_id = $1 AND user_id = $2",
-			aliceBusinessID, carolResp.Data.User.ID,
-		)
-		if err != nil {
-			t.Fatalf("activate membership: %v", err)
+		// Carol cannot access Alice's business before accepting the invitation
+		beforeAccept := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBusinessID, carolToken, nil)
+		if beforeAccept.Code != http.StatusForbidden {
+			t.Fatalf("invited user accessed business before accepting: %d, want 403", beforeAccept.Code)
+		}
+
+		// Carol sees her pending invitation on GET /api/v1/me/invitations
+		listInvRec := doRequest(t, handler, http.MethodGet, "/api/v1/me/invitations", carolToken, nil)
+		if listInvRec.Code != http.StatusOK {
+			t.Fatalf("list my invitations = %d: %s", listInvRec.Code, listInvRec.Body.String())
+		}
+		var listInvResp struct {
+			Data struct {
+				Invitations []struct {
+					ID           string `json:"id"`
+					BusinessID   string `json:"businessId"`
+					BusinessName string `json:"businessName"`
+					Role         string `json:"role"`
+					Status       string `json:"status"`
+				} `json:"invitations"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(listInvRec.Body.Bytes(), &listInvResp)
+		if len(listInvResp.Data.Invitations) != 1 || listInvResp.Data.Invitations[0].ID != inviteResp.Data.ID || listInvResp.Data.Invitations[0].BusinessID != aliceBusinessID {
+			t.Fatalf("unexpected pending invitations for Carol: %+v", listInvResp.Data.Invitations)
+		}
+
+		// Cross-user isolation: Bob cannot accept Carol's invitation
+		bobAccept := doRequest(t, handler, http.MethodPost, "/api/v1/me/invitations/"+inviteResp.Data.ID+"/accept", bobToken, nil)
+		if bobAccept.Code != http.StatusNotFound {
+			t.Fatalf("bob accepting carol invitation = %d, want 404; body=%s", bobAccept.Code, bobAccept.Body.String())
+		}
+
+		// Carol accepts her invitation with Idempotency-Key
+		acceptRec := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/me/invitations/"+inviteResp.Data.ID+"/accept", carolToken, nil, map[string]string{
+			"Idempotency-Key": "accept-carol-" + uniqueSuffix,
+		})
+		if acceptRec.Code != http.StatusOK {
+			t.Fatalf("carol accept invitation = %d, want 200; body = %s", acceptRec.Code, acceptRec.Body.String())
+		}
+		var acceptResp struct {
+			Data struct {
+				ID         string `json:"id"`
+				BusinessID string `json:"businessId"`
+				Role       string `json:"role"`
+				Status     string `json:"status"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(acceptRec.Body.Bytes(), &acceptResp)
+		if acceptResp.Data.Status != "active" || acceptResp.Data.Role != "staff" || acceptResp.Data.BusinessID != aliceBusinessID {
+			t.Fatalf("unexpected accept response: %+v", acceptResp.Data)
+		}
+
+		// Idempotent replay succeeds 200; duplicate accept without Idempotency-Key fails 409
+		replayRec := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/me/invitations/"+inviteResp.Data.ID+"/accept", carolToken, nil, map[string]string{
+			"Idempotency-Key": "accept-carol-" + uniqueSuffix,
+		})
+		if replayRec.Code != http.StatusOK {
+			t.Fatalf("idempotent replay accept = %d, want 200; body=%s", replayRec.Code, replayRec.Body.String())
+		}
+		dupAccept := doRequest(t, handler, http.MethodPost, "/api/v1/me/invitations/"+inviteResp.Data.ID+"/accept", carolToken, nil)
+		if dupAccept.Code != http.StatusConflict {
+			t.Fatalf("duplicate accept without idempotency key = %d, want 409; body=%s", dupAccept.Code, dupAccept.Body.String())
+		}
+
+		// Pending invitations list is now empty and Carol can read Alice's business
+		listAfterRec := doRequest(t, handler, http.MethodGet, "/api/v1/me/invitations", carolToken, nil)
+		if listAfterRec.Code != http.StatusOK {
+			t.Fatalf("list invitations after accept = %d", listAfterRec.Code)
+		}
+		var listAfterResp struct {
+			Data struct {
+				Invitations []any `json:"invitations"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(listAfterRec.Body.Bytes(), &listAfterResp)
+		if len(listAfterResp.Data.Invitations) != 0 {
+			t.Fatalf("expected 0 pending invitations after accept, got %d", len(listAfterResp.Data.Invitations))
+		}
+		afterAccept := doRequest(t, handler, http.MethodGet, "/api/v1/businesses/"+aliceBusinessID, carolToken, nil)
+		if afterAccept.Code != http.StatusOK {
+			t.Fatalf("carol read accepted business = %d, want 200; body=%s", afterAccept.Code, afterAccept.Body.String())
 		}
 
 		// Carol attempts owner-only update

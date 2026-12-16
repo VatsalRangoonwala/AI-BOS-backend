@@ -119,6 +119,9 @@ type NotificationConfig struct {
 	WhatsAppAccessToken   string
 	WhatsAppPhoneNumberID string
 	WhatsAppBaseURL       string
+	SMSEndpoint           string
+	SMSAPIKey             string
+	SMSFrom               string
 	HTTPTimeout           time.Duration
 }
 
@@ -271,6 +274,9 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			WhatsAppAccessToken:   valueOrDefault(lookup, "WHATSAPP_ACCESS_TOKEN", ""),
 			WhatsAppPhoneNumberID: valueOrDefault(lookup, "WHATSAPP_PHONE_NUMBER_ID", ""),
 			WhatsAppBaseURL:       valueOrDefault(lookup, "WHATSAPP_BASE_URL", "https://graph.facebook.com/v21.0"),
+			SMSEndpoint:           strings.TrimRight(valueOrDefault(lookup, "SMS_ENDPOINT", ""), "/"),
+			SMSAPIKey:             valueOrDefault(lookup, "SMS_API_KEY", ""),
+			SMSFrom:               valueOrDefault(lookup, "SMS_FROM", ""),
 			HTTPTimeout:           parseDuration(lookup, "NOTIFICATION_HTTP_TIMEOUT", "10s", &validationErrors),
 		},
 		AI: func() AIConfig {
@@ -523,6 +529,14 @@ func validate(cfg *Config, validationErrors *[]error) {
 	}
 	if (cfg.Notification.WhatsAppAccessToken != "") != (cfg.Notification.WhatsAppPhoneNumberID != "") {
 		*validationErrors = append(*validationErrors, fmt.Errorf("WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured together"))
+	}
+	if cfg.Notification.SMSEndpoint != "" {
+		validateHTTPURL("SMS_ENDPOINT", cfg.Notification.SMSEndpoint, cfg.App.Environment, validationErrors)
+		if cfg.App.Environment == EnvironmentProduction && cfg.Notification.SMSAPIKey == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("SMS_API_KEY is required when SMS_ENDPOINT is configured in production"))
+		}
+	} else if cfg.Notification.SMSAPIKey != "" || cfg.Notification.SMSFrom != "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("SMS_ENDPOINT is required when SMS_API_KEY or SMS_FROM is set"))
 	}
 	validateHTTPURL("RAZORPAY_BASE_URL", cfg.Razorpay.BaseURL, cfg.App.Environment, validationErrors)
 	positiveDuration("RAZORPAY_HTTP_TIMEOUT", cfg.Razorpay.HTTPTimeout, validationErrors)

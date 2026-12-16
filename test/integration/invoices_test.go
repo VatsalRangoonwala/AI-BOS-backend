@@ -446,4 +446,73 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 			t.Fatal("expected listed invoices")
 		}
 	})
+
+	t.Run("Staff Can Issue Invoice But Cannot Void Invoice", func(t *testing.T) {
+		staffEmail := fmt.Sprintf("carol_inv_%s@example.com", suffix)
+		staffReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+			"email":    staffEmail,
+			"password": "PasswordStaff123!",
+			"fullName": "Carol Staff",
+		})
+		if staffReg.Code != http.StatusCreated {
+			t.Fatalf("staff register = %d: %s", staffReg.Code, staffReg.Body.String())
+		}
+		var staffAuth authResponseEnvelope
+		_ = json.Unmarshal(staffReg.Body.Bytes(), &staffAuth)
+		staffToken := staffAuth.Data.AccessToken
+
+		inviteRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invitations", aliceToken, map[string]string{
+			"email": staffEmail,
+			"role":  "staff",
+		})
+		if inviteRec.Code != http.StatusCreated {
+			t.Fatalf("invite staff = %d: %s", inviteRec.Code, inviteRec.Body.String())
+		}
+		var invMember struct {
+			Data struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(inviteRec.Body.Bytes(), &invMember)
+
+		acceptRec := doRequest(t, handler, http.MethodPost, "/api/v1/me/invitations/"+invMember.Data.ID+"/accept", staffToken, nil)
+		if acceptRec.Code != http.StatusOK {
+			t.Fatalf("staff accept invitation = %d: %s", acceptRec.Code, acceptRec.Body.String())
+		}
+
+		draftRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices", staffToken, map[string]any{
+			"customerId": customerID,
+			"items":      []map[string]any{{"productId": productID, "quantity": 1}},
+		})
+		if draftRec.Code != http.StatusCreated {
+			t.Fatalf("staff create draft = %d: %s", draftRec.Code, draftRec.Body.String())
+		}
+		var draftEnv invoiceEnvelope
+		_ = json.Unmarshal(draftRec.Body.Bytes(), &draftEnv)
+
+		issueRec := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices/"+draftEnv.Data.ID+"/issue", staffToken, nil, map[string]string{
+			"If-Match": `"1"`,
+		})
+		if issueRec.Code != http.StatusOK {
+			t.Fatalf("staff issue invoice = %d: %s", issueRec.Code, issueRec.Body.String())
+		}
+
+		staffVoid := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices/"+draftEnv.Data.ID+"/void", staffToken, map[string]string{
+			"reason": "Staff attempt",
+		}, map[string]string{
+			"If-Match": `"2"`,
+		})
+		if staffVoid.Code != http.StatusForbidden {
+			t.Fatalf("staff void invoice = %d, want 403; body=%s", staffVoid.Code, staffVoid.Body.String())
+		}
+
+		ownerVoid := doRequestWithHeaders(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invoices/"+draftEnv.Data.ID+"/void", aliceToken, map[string]string{
+			"reason": "Owner approved void",
+		}, map[string]string{
+			"If-Match": `"2"`,
+		})
+		if ownerVoid.Code != http.StatusOK {
+			t.Fatalf("owner void invoice = %d: %s", ownerVoid.Code, ownerVoid.Body.String())
+		}
+	})
 }

@@ -579,6 +579,41 @@ func TestHandlerTransportAndErrorMapping(t *testing.T) {
 			t.Fatalf("expected signed shareUrl, got %q", shareResp.Data.ShareURL)
 		}
 	})
+
+	t.Run("VoidInvoice requires owner role and rejects staff and admin", func(t *testing.T) {
+		t.Parallel()
+		voidCalled := false
+		repo := &stubInvoiceRepo{
+			voidFn: func(_ context.Context, businessID, id, _ string, _ invoices.TransitionInvoiceInput, _ invoices.RequestMeta) (*invoices.Invoice, error) {
+				voidCalled = true
+				return &invoices.Invoice{ID: id, BusinessID: businessID, Status: invoices.StatusCancelled, Items: []invoices.InvoiceItem{}, Version: 2}, nil
+			},
+		}
+		h := invoices.NewHandler(invoices.NewService(repo))
+		r := chi.NewRouter()
+		r.Mount("/invoices", h.Routes())
+
+		for _, role := range []string{"staff", "admin"} {
+			req := httptest.NewRequest(http.MethodPost, "/invoices/"+invoiceID+"/void", strings.NewReader(`{"reason":"Test"}`))
+			ctx := authctx.WithAuth(req.Context(), authctx.AuthUser{ID: userID, Email: role + "@example.com"})
+			ctx = authctx.WithTenant(ctx, authctx.TenantContext{BusinessID: bizID, Role: role})
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req.WithContext(ctx))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("role %s void status = %d, want 403; body=%s", role, rec.Code, rec.Body.String())
+			}
+		}
+		if voidCalled {
+			t.Fatal("expected service VoidInvoice not to be called for non-owner role")
+		}
+
+		reqOwner := withTenantCtx(httptest.NewRequest(http.MethodPost, "/invoices/"+invoiceID+"/void", strings.NewReader(`{"reason":"Approved void"}`)))
+		recOwner := httptest.NewRecorder()
+		r.ServeHTTP(recOwner, reqOwner)
+		if recOwner.Code != http.StatusOK || !voidCalled {
+			t.Fatalf("owner void status = %d voidCalled=%v; body=%s", recOwner.Code, voidCalled, recOwner.Body.String())
+		}
+	})
 }
 
 type stubInvoiceFileRepo struct {

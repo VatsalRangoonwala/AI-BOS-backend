@@ -65,6 +65,8 @@ func (h *Handler) MeRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.GetMe)
 	r.Patch("/", h.UpdateMe)
+	r.Get("/invitations", h.ListInvitations)
+	r.Post("/invitations/{invitationId}/accept", h.AcceptInvitation)
 	r.Get("/sessions", h.ListSessions)
 	r.Post("/sessions/revoke-others", h.RevokeOtherSessions)
 	r.Delete("/sessions/{sessionId}", h.RevokeSession)
@@ -454,6 +456,76 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpserver.RespondJSON(w, r, http.StatusOK, updated)
+}
+
+func (h *Handler) ListInvitations(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	if h.businessService == nil {
+		httpserver.RespondError(w, r, http.StatusServiceUnavailable, "dependency_unavailable", "Business service is unavailable", nil, nil)
+		return
+	}
+
+	invitations, err := h.businessService.ListUserInvitations(r.Context(), user.ID)
+	if err != nil {
+		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to retrieve invitations", nil, nil)
+		return
+	}
+	if invitations == nil {
+		invitations = []businesses.PendingInvitation{}
+	}
+
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]any{
+		"invitations": invitations,
+	})
+}
+
+func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	user, ok := authctx.UserFromContext(r.Context())
+	if !ok {
+		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
+		return
+	}
+	if h.businessService == nil {
+		httpserver.RespondError(w, r, http.StatusServiceUnavailable, "dependency_unavailable", "Business service is unavailable", nil, nil)
+		return
+	}
+
+	invitationID := chi.URLParam(r, "invitationId")
+	var idempotencyKey *string
+	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {
+		idempotencyKey = &key
+	}
+
+	meta := businesses.RequestMeta{
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		RequestID: httpserver.RequestIDFromContext(r.Context()),
+	}
+
+	member, err := h.businessService.AcceptInvitation(r.Context(), user.ID, invitationID, idempotencyKey, meta)
+	if err != nil {
+		switch {
+		case errors.Is(err, businesses.ErrInvalidIdempotencyKey):
+			httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil, nil)
+		case errors.Is(err, businesses.ErrInvitationNotFound):
+			httpserver.RespondError(w, r, http.StatusNotFound, "invitation_not_found", "Invitation not found", nil, nil)
+		case errors.Is(err, businesses.ErrBusinessSuspended):
+			httpserver.RespondError(w, r, http.StatusForbidden, "business_suspended", "Business is suspended", nil, nil)
+		case errors.Is(err, businesses.ErrInvitationNotPending):
+			httpserver.RespondError(w, r, http.StatusConflict, "invitation_not_pending", "Invitation is no longer pending", nil, nil)
+		case errors.Is(err, businesses.ErrIdempotencyConflict):
+			httpserver.RespondError(w, r, http.StatusConflict, "idempotency_conflict", err.Error(), nil, nil)
+		default:
+			httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to accept invitation", nil, nil)
+		}
+		return
+	}
+
+	httpserver.RespondJSON(w, r, http.StatusOK, member)
 }
 
 type changePasswordPayload struct {

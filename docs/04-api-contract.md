@@ -64,6 +64,8 @@ POST   /auth/reset-password
 POST   /auth/change-password
 GET    /me
 PATCH  /me
+GET    /me/invitations
+POST   /me/invitations/{invitationId}/accept
 GET    /me/sessions
 DELETE /me/sessions/{sessionId}
 POST   /me/sessions/revoke-others

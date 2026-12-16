@@ -24,6 +24,8 @@ type stubStore struct {
 	getFn         func(ctx context.Context, businessID, callerUserID string) (*businesses.Business, string, error)
 	updateFn      func(ctx context.Context, businessID, callerUserID string, input businesses.UpdateBusinessInput) (*businesses.Business, error)
 	listBizFn     func(ctx context.Context, userID string) ([]businesses.UserBusinessSummary, error)
+	listInvFn     func(ctx context.Context, userID string) ([]businesses.PendingInvitation, error)
+	acceptInvFn   func(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error)
 	listMembersFn func(ctx context.Context, businessID, callerUserID string) ([]businesses.MemberDetail, error)
 	inviteFn      func(ctx context.Context, businessID, callerUserID, email, role string) (*businesses.MemberDetail, error)
 	updateMemFn   func(ctx context.Context, businessID, callerUserID, memberID string, role, status *string) (*businesses.MemberDetail, error)
@@ -61,6 +63,26 @@ func (s *stubStore) ListBusinessesForUser(ctx context.Context, userID string) ([
 		return s.listBizFn(ctx, userID)
 	}
 	return nil, nil
+}
+
+func (s *stubStore) ListPendingInvitationsForUser(ctx context.Context, userID string) ([]businesses.PendingInvitation, error) {
+	if s.listInvFn != nil {
+		return s.listInvFn(ctx, userID)
+	}
+	return nil, nil
+}
+
+func (s *stubStore) AcceptInvitation(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error) {
+	if s.acceptInvFn != nil {
+		return s.acceptInvFn(ctx, userID, invitationID, idempotencyKey, meta)
+	}
+	return &businesses.MemberDetail{
+		ID:         invitationID,
+		BusinessID: uuid.NewString(),
+		UserID:     userID,
+		Role:       "staff",
+		Status:     "active",
+	}, nil
 }
 
 func (s *stubStore) ListMembers(ctx context.Context, businessID, callerUserID string) ([]businesses.MemberDetail, error) {
@@ -208,6 +230,48 @@ func TestBusinessService(t *testing.T) {
 		}
 		if len(aud.entries) != 2 || aud.entries[0].Action != "member.updated" || aud.entries[1].Action != "member.removed" {
 			t.Fatalf("unexpected audit entries: %+v", aud.entries)
+		}
+	})
+
+	t.Run("ListUserInvitations and AcceptInvitation validate UUID and idempotency key", func(t *testing.T) {
+		t.Parallel()
+		invID := uuid.NewString()
+		var gotKey *string
+		store := &stubStore{
+			listInvFn: func(_ context.Context, userID string) ([]businesses.PendingInvitation, error) {
+				return []businesses.PendingInvitation{{
+					ID:           invID,
+					BusinessID:   "b-1",
+					BusinessName: "Acme",
+					Role:         "staff",
+					Status:       "invited",
+				}}, nil
+			},
+			acceptInvFn: func(_ context.Context, userID, invitationID string, idempotencyKey *string, _ businesses.RequestMeta) (*businesses.MemberDetail, error) {
+				gotKey = idempotencyKey
+				return &businesses.MemberDetail{ID: invitationID, BusinessID: "b-1", UserID: userID, Role: "staff", Status: "active"}, nil
+			},
+		}
+		svc := businesses.NewService(store, &stubAuditLogger{})
+
+		invs, err := svc.ListUserInvitations(context.Background(), "u-2")
+		if err != nil || len(invs) != 1 || invs[0].ID != invID {
+			t.Fatalf("ListUserInvitations = %+v, err=%v", invs, err)
+		}
+
+		if _, err := svc.AcceptInvitation(context.Background(), "u-2", "not-a-uuid", nil, businesses.RequestMeta{}); !errors.Is(err, businesses.ErrInvitationNotFound) {
+			t.Fatalf("expected ErrInvitationNotFound for bad UUID, got %v", err)
+		}
+
+		tooLong := strings.Repeat("k", 129)
+		if _, err := svc.AcceptInvitation(context.Background(), "u-2", invID, &tooLong, businesses.RequestMeta{}); !errors.Is(err, businesses.ErrInvalidIdempotencyKey) {
+			t.Fatalf("expected ErrInvalidIdempotencyKey, got %v", err)
+		}
+
+		paddedKey := "  accept-key-1  "
+		accepted, err := svc.AcceptInvitation(context.Background(), "u-2", " "+invID+" ", &paddedKey, businesses.RequestMeta{RequestID: "req-acc"})
+		if err != nil || accepted.Status != "active" || gotKey == nil || *gotKey != "accept-key-1" {
+			t.Fatalf("AcceptInvitation = %+v, gotKey=%v, err=%v", accepted, gotKey, err)
 		}
 	})
 }

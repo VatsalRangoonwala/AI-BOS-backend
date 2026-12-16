@@ -461,6 +461,68 @@ paths:
         "401":
           $ref: "#/components/responses/UnauthorizedError"
 
+  /api/v1/me/invitations:
+    get:
+      operationId: listUserInvitations
+      summary: List pending business invitations for current user
+      description: Returns pending business membership invitations addressed to the authenticated user.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Pending invitations list.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingInvitationListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/me/invitations/{invitationId}/accept:
+    parameters:
+      - name: invitationId
+        in: path
+        required: true
+        description: Unique ID of the pending membership invitation.
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: acceptUserInvitation
+      summary: Accept a pending business invitation
+      description: Activates the authenticated user's pending invitation so they become an active member of the invited business.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key for safe retries.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Invitation accepted and membership activated.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
   /api/v1/businesses:
     get:
       operationId: listBusinesses
@@ -1648,7 +1710,7 @@ paths:
     post:
       operationId: voidInvoice
       summary: Void or cancel invoice
-      description: Cancels a draft or unpaid issued invoice and records compensating stock movements for standalone issued invoices.
+      description: Cancels a draft or unpaid issued invoice and records compensating stock movements for standalone issued invoices. Requires owner role.
       security:
         - BearerAuth: []
       parameters:
@@ -3768,6 +3830,55 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/MemberData"
+
+    PendingInvitation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - businessId
+        - businessName
+        - role
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessId:
+          type: string
+          format: uuid
+        businessName:
+          type: string
+        role:
+          type: string
+          enum: [owner, staff, admin]
+        status:
+          type: string
+          enum: [invited]
+        invitedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    PendingInvitationListResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - invitations
+              properties:
+                invitations:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/PendingInvitation"
 
     Customer:
       type: object

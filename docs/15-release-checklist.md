@@ -17,7 +17,7 @@ Run this checklist before promoting a release to staging or production.
 - [ ] `APP_ENV=production` configured; `CONFIG` startup validation passes with PostgreSQL TLS (`sslmode=require`/`verify-full`), `rediss://` Redis URL, HTTPS exact `FRONTEND_ORIGINS` (no `*` wildcard), and high-entropy `JWT_SECRET` (`>= 32` chars).
 - [ ] `METRICS_TOKEN` configured and `/metrics` blocked on public edge ([Caddyfile](file:///media/drive/Vatsal/personal/AI-BOS-backend/deploy/Caddyfile) returns `404` externally; Prometheus scrapes over internal network).
 - [ ] Private R2/S3 bucket configured (`STORAGE_PROVIDER=s3`, no public bucket ACLs); presigned URL download tested.
-- [ ] Separate production credentials provisioned for Razorpay (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PRO_PLAN_ID`, `RAZORPAY_PREMIUM_PLAN_ID`), Resend (`RESEND_API_KEY`, verified `EMAIL_FROM`), WhatsApp Cloud (`WHATSAPP_*`), and Gemini/OpenAI (`GEMINI_API_KEY` / `OPENAI_API_KEY`).
+- [ ] Separate production credentials provisioned for Razorpay (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PRO_PLAN_ID`, `RAZORPAY_PREMIUM_PLAN_ID`), Resend (`RESEND_API_KEY`, verified `EMAIL_FROM`), WhatsApp Cloud (`WHATSAPP_*`), SMS gateway (`SMS_ENDPOINT`, `SMS_API_KEY`, `SMS_FROM` if SMS is enabled), and Gemini/OpenAI (`GEMINI_API_KEY` / `OPENAI_API_KEY`).
 - [ ] Managed PostgreSQL daily backups + continuous WAL PITR enabled; monthly restore drill (`scripts/backup-postgres.sh` + `scripts/restore-verify.sh`) executed and timed within 1-hour RTO.
 
 ## 3. Staging load & provider validation

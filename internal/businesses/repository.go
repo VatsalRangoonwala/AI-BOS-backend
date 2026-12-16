@@ -2,16 +2,21 @@ package businesses
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/audit"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const invitationIdempotencyTTL = 24 * time.Hour
 
 type Repository struct {
 	pool *pgxpool.Pool
@@ -227,6 +232,155 @@ func (r *Repository) ListBusinessesForUser(ctx context.Context, userID string) (
 	return summaries, nil
 }
 
+// ListPendingInvitationsForUser returns pending membership invitations for the user.
+func (r *Repository) ListPendingInvitationsForUser(ctx context.Context, userID string) ([]PendingInvitation, error) {
+	query := `
+		SELECT m.id, m.business_id, b.name, m.role, m.status, m.invited_at, m.created_at
+		FROM memberships m
+		INNER JOIN businesses b ON b.id = m.business_id
+		WHERE m.user_id = $1 AND m.status = 'invited' AND b.status = 'active'
+		ORDER BY m.created_at DESC, m.id DESC
+	`
+	rows, err := r.pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list pending invitations: %w", err)
+	}
+	defer rows.Close()
+
+	invitations := make([]PendingInvitation, 0)
+	for rows.Next() {
+		var inv PendingInvitation
+		if err := rows.Scan(&inv.ID, &inv.BusinessID, &inv.BusinessName, &inv.Role, &inv.Status, &inv.InvitedAt, &inv.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan pending invitation: %w", err)
+		}
+		invitations = append(invitations, inv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate pending invitations: %w", err)
+	}
+	return invitations, nil
+}
+
+// AcceptInvitation activates a pending membership invitation belonging to the authenticated user.
+func (r *Repository) AcceptInvitation(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta RequestMeta) (*MemberDetail, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin accept invitation tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	var member MemberDetail
+	var bizStatus string
+	err = tx.QueryRow(ctx, `
+		SELECT m.id, m.business_id, m.user_id, m.role, m.status, m.created_at, m.updated_at,
+		       b.status,
+		       u.id, u.email, u.full_name, u.status
+		FROM memberships m
+		INNER JOIN businesses b ON b.id = m.business_id
+		INNER JOIN users u ON u.id = m.user_id
+		WHERE m.id = $1 AND m.user_id = $2
+		FOR UPDATE OF m
+	`, invitationID, userID).Scan(
+		&member.ID, &member.BusinessID, &member.UserID, &member.Role, &member.Status, &member.CreatedAt, &member.UpdatedAt,
+		&bizStatus,
+		&member.User.ID, &member.User.Email, &member.User.FullName, &member.User.Status,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvitationNotFound
+		}
+		return nil, fmt.Errorf("fetch invitation for accept: %w", err)
+	}
+
+	endpoint := "members.accept_invitation:" + invitationID
+	reqHash := hashInvitationAccept(invitationID, userID)
+	if idempotencyKey != nil && *idempotencyKey != "" {
+		var storedHash string
+		var storedBody []byte
+		idemErr := tx.QueryRow(ctx, `
+			SELECT request_hash, response_body
+			FROM idempotency_keys
+			WHERE business_id = $1 AND endpoint = $2 AND idempotency_key = $3 AND expires_at > NOW()
+		`, member.BusinessID, endpoint, *idempotencyKey).Scan(&storedHash, &storedBody)
+		if idemErr == nil {
+			if storedHash != reqHash {
+				return nil, ErrIdempotencyConflict
+			}
+			var replayed MemberDetail
+			if err := json.Unmarshal(storedBody, &replayed); err != nil {
+				return nil, fmt.Errorf("decode idempotent invitation response: %w", err)
+			}
+			return &replayed, nil
+		} else if !errors.Is(idemErr, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check accept invitation idempotency: %w", idemErr)
+		}
+	}
+
+	if bizStatus != "active" {
+		return nil, ErrBusinessSuspended
+	}
+	if member.Status != "invited" {
+		return nil, ErrInvitationNotPending
+	}
+
+	now := time.Now().UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE memberships
+		SET status = 'active',
+		    accepted_at = COALESCE(accepted_at, $3),
+		    updated_at = $3
+		WHERE id = $1 AND user_id = $2
+	`, invitationID, userID, now); err != nil {
+		return nil, fmt.Errorf("activate invitation membership: %w", err)
+	}
+
+	member.Status = "active"
+	member.UpdatedAt = now
+
+	if err := audit.LogTx(ctx, tx, audit.Entry{
+		BusinessID:    &member.BusinessID,
+		UserID:        &userID,
+		Action:        "member.invitation_accepted",
+		AggregateType: "member",
+		AggregateID:   &member.ID,
+		Metadata:      map[string]any{"role": member.Role},
+		RequestID:     meta.RequestID,
+		IPAddress:     meta.IPAddress,
+		UserAgent:     meta.UserAgent,
+	}); err != nil {
+		return nil, err
+	}
+
+	if idempotencyKey != nil && *idempotencyKey != "" {
+		payload, err := json.Marshal(member)
+		if err != nil {
+			return nil, fmt.Errorf("marshal idempotent invitation response: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO idempotency_keys (
+				id, business_id, user_id, idempotency_key, endpoint, request_hash, status_code, response_body, expires_at, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 200, $7, $8, $9)
+			ON CONFLICT (business_id, endpoint, idempotency_key) DO UPDATE SET
+				request_hash = EXCLUDED.request_hash,
+				status_code = EXCLUDED.status_code,
+				response_body = EXCLUDED.response_body,
+				expires_at = EXCLUDED.expires_at
+		`, uuid.NewString(), member.BusinessID, userID, *idempotencyKey, endpoint, reqHash, payload, now.Add(invitationIdempotencyTTL), now); err != nil {
+			return nil, fmt.Errorf("save accept invitation idempotency: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit accept invitation tx: %w", err)
+	}
+	return &member, nil
+}
+
+func hashInvitationAccept(invitationID, userID string) string {
+	sum := sha256.Sum256([]byte(invitationID + ":" + userID))
+	return hex.EncodeToString(sum[:])
+}
+
 // ListMembers returns all members for a business if caller is an active member.
 func (r *Repository) ListMembers(ctx context.Context, businessID string, callerUserID string) ([]MemberDetail, error) {
 	// Verify caller belongs to business
@@ -394,12 +548,16 @@ func (r *Repository) UpdateMember(ctx context.Context, businessID string, caller
 	}
 
 	now := time.Now().UTC()
+	markAccepted := statusToSet == "active"
 	updateQuery := `
 		UPDATE memberships
-		SET role = $3, status = $4, updated_at = $5
+		SET role = $3,
+		    status = $4,
+		    accepted_at = CASE WHEN $6 AND accepted_at IS NULL THEN $5 ELSE accepted_at END,
+		    updated_at = $5
 		WHERE id = $1 AND business_id = $2
 	`
-	_, err = r.pool.Exec(ctx, updateQuery, memberID, businessID, roleToSet, statusToSet, now)
+	_, err = r.pool.Exec(ctx, updateQuery, memberID, businessID, roleToSet, statusToSet, now, markAccepted)
 	if err != nil {
 		return nil, fmt.Errorf("update member: %w", err)
 	}

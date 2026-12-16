@@ -61,12 +61,12 @@ Short, actionable incident procedures for AI-BOS production and staging operatio
 
 ---
 
-## 4. Email (Resend), WhatsApp Cloud, or S3/R2 storage outage
+## 4. Email (Resend), WhatsApp Cloud, SMS gateway, or S3/R2 storage outage
 
 **Signals:** `aibos_outbox_events_total{outcome="retry"}` on `invoice.issued` / notification deliveries, elevated `503` on `?format=url` / `?format=pdf` downloads.
 
-1. Confirm provider status externally (Resend / Meta Graph API / Cloudflare R2 or Backblaze B2).
-2. Verify configured base URLs and credentials (`RESEND_*`, `WHATSAPP_*`, `STORAGE_*`), and confirm TLS egress is healthy from the worker container (`HTTP 5xx` vs TLS/DNS failure).
+1. Confirm provider status externally (Resend / Meta Graph API / configured SMS gateway / Cloudflare R2 or Backblaze B2).
+2. Verify configured base URLs and credentials (`RESEND_*`, `WHATSAPP_*`, `SMS_*`, `STORAGE_*`), and confirm TLS egress is healthy from the worker container (`HTTP 5xx` vs TLS/DNS failure).
 3. Mitigation:
    - Transient `5xx`/`429` responses retry automatically with exponential backoff in `outbox.Worker`; notifications remain safely persisted in Postgres `outbox_events` and `notification_deliveries`.
    - After upstream recovery, check `AIBOSOutboxDeadLetters` and replay any events that exceeded `max_attempts`.

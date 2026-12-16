@@ -23,7 +23,7 @@ The request context must carry authenticated user, active business, membership, 
 | Read operational data | Yes | Assigned business | Audited support only |
 | Create/update customers | Yes | Yes | Audited support only |
 | Adjust stock | Yes | Configurable; default yes | Audited support only |
-| Issue/void invoice | Yes | Configurable; default issue yes, void no | Audited support only |
+| Issue/void invoice | Yes | Issue yes; void restricted to Owner | Audited support only |
 | Record payments | Yes | Yes | Audited support only |
 | Manage members/business settings | Yes | No | Platform scope |
 | Manage subscription | Yes | No | Platform support/reconciliation |

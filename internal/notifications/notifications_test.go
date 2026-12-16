@@ -3,6 +3,7 @@ package notifications
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -84,8 +85,14 @@ func (s *stubStore) UpdatePreferences(_ context.Context, _ string, _ string, in 
 	if in.EmailEnabled != nil {
 		s.prefs.EmailEnabled = *in.EmailEnabled
 	}
+	if in.SMSEnabled != nil {
+		s.prefs.SMSEnabled = *in.SMSEnabled
+	}
 	if in.WhatsAppEnabled != nil {
 		s.prefs.WhatsAppEnabled = *in.WhatsAppEnabled
+	}
+	if in.SMSPhoneProvided {
+		s.prefs.SMSPhone = in.SMSPhone
 	}
 	if in.WhatsAppOptedIn != nil {
 		s.prefs.WhatsAppOptedIn = *in.WhatsAppOptedIn
@@ -171,6 +178,21 @@ func (f *fakeWhatsAppSender) SendWhatsApp(context.Context, WhatsAppMessage) (Sen
 	return SendResult{Provider: "fake_wa", ProviderMessageID: "wamid_123"}, nil
 }
 
+type fakeSMSSender struct {
+	calls int
+	err   error
+	last  SMSMessage
+}
+
+func (f *fakeSMSSender) SendSMS(_ context.Context, msg SMSMessage) (SendResult, error) {
+	f.calls++
+	f.last = msg
+	if f.err != nil {
+		return SendResult{}, f.err
+	}
+	return SendResult{Provider: "fake_sms", ProviderMessageID: "sms_123"}, nil
+}
+
 func TestMaskingAndProviderSenders(t *testing.T) {
 	t.Parallel()
 
@@ -234,6 +256,60 @@ func TestMaskingAndProviderSenders(t *testing.T) {
 	if _, err := prodBundle.Email.SendEmail(context.Background(), EmailMessage{To: "a@b.com"}); !IsPermanentProviderError(err) {
 		t.Fatalf("expected unconfigured prod sender to fail permanently without faking delivery, got %v", err)
 	}
+	if _, err := prodBundle.SMS.SendSMS(context.Background(), SMSMessage{To: "+919876543210", Body: "hi"}); !IsPermanentProviderError(err) {
+		t.Fatalf("expected unconfigured prod SMS sender to fail permanently without faking delivery, got %v", err)
+	}
+
+	var smsAuth, smsIdem string
+	var smsBody map[string]any
+	smsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		smsAuth = r.Header.Get("Authorization")
+		smsIdem = r.Header.Get("Idempotency-Key")
+		_ = json.NewDecoder(r.Body).Decode(&smsBody)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"messageId":"sms_gw_42"}`))
+	}))
+	defer smsSrv.Close()
+
+	configuredBundle := NewProviderBundle(config.NotificationConfig{
+		SMSEndpoint: smsSrv.URL,
+		SMSAPIKey:   "sms_secret",
+		SMSFrom:     "AI-BOS",
+		HTTPTimeout: time.Second,
+	}, false)
+	smsRes, err := configuredBundle.SMS.SendSMS(context.Background(), SMSMessage{
+		To:             " +919876543210 ",
+		Body:           "Invoice INV-1001 due",
+		IdempotencyKey: "rem-sms-1",
+	})
+	if err != nil {
+		t.Fatalf("HTTPSMSSender SendSMS error: %v", err)
+	}
+	if smsRes.Provider != "http_sms" || smsRes.ProviderMessageID != "sms_gw_42" ||
+		smsAuth != "Bearer sms_secret" || smsIdem != "rem-sms-1" ||
+		smsBody["to"] != "+919876543210" || smsBody["from"] != "AI-BOS" {
+		t.Fatalf("unexpected SMS gateway call: res=%+v auth=%q idem=%q body=%+v", smsRes, smsAuth, smsIdem, smsBody)
+	}
+
+	smsTransientSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer smsTransientSrv.Close()
+	httpSMS := NewHTTPSMSSender(smsTransientSrv.URL, "", "", smsTransientSrv.Client())
+	_, err = httpSMS.SendSMS(context.Background(), SMSMessage{To: "+919876543210", Body: "Retry me"})
+	if err == nil || IsPermanentProviderError(err) {
+		t.Fatalf("expected 429 from HTTP SMS gateway to be transient retryable error, got %v", err)
+	}
+
+	smsBadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	}))
+	defer smsBadSrv.Close()
+	badHTTPSMS := NewHTTPSMSSender(smsBadSrv.URL, "", "", smsBadSrv.Client())
+	_, err = badHTTPSMS.SendSMS(context.Background(), SMSMessage{To: "+919876543210", Body: "Bad payload"})
+	if !IsPermanentProviderError(err) {
+		t.Fatalf("expected 422 from HTTP SMS gateway to be permanent provider error, got %v", err)
+	}
 }
 
 func TestOutboxHandlersPreferencesAndIdempotency(t *testing.T) {
@@ -243,10 +319,11 @@ func TestOutboxHandlersPreferencesAndIdempotency(t *testing.T) {
 	store := newStubStore(bizID)
 	emailFake := &fakeEmailSender{}
 	waFake := &fakeWhatsAppSender{}
+	smsFake := &fakeSMSSender{}
 	svc := NewService(store, ProviderBundle{
 		Email:    emailFake,
 		WhatsApp: waFake,
-		SMS:      LocalNoopSender{},
+		SMS:      smsFake,
 	})
 
 	// Inventory low deduplication + single email dispatch
@@ -355,6 +432,63 @@ func TestOutboxHandlersPreferencesAndIdempotency(t *testing.T) {
 	if store.remStatuses[store.remCtx.ReminderID] != "sent" {
 		t.Fatalf("expected reminder status sent, got %q", store.remStatuses[store.remCtx.ReminderID])
 	}
+
+	// SMS reminder suppressed when smsEnabled=false, then dispatched when enabled
+	custPhoneSMS := "+919876543210"
+	store.remCtx = &ReminderDispatchContext{
+		ReminderID:      "66666666-6666-6666-6666-666666666666",
+		BusinessName:    "Demo",
+		CustomerID:      "33333333-3333-3333-3333-333333333333",
+		CustomerName:    "Rahul",
+		CustomerPhone:   &custPhoneSMS,
+		InvoiceID:       "44444444-4444-4444-4444-444444444444",
+		InvoiceNumber:   "INV-1001",
+		InvoiceStatus:   "sent",
+		BalanceDueMinor: 50000,
+		Currency:        "INR",
+		Channel:         ChannelSMS,
+		CurrentStatus:   "scheduled",
+		Message:         "Please pay INV-1001",
+	}
+	if err := svc.HandlePaymentReminder(context.Background(), outbox.Event{
+		ID:          "ev-rem-sms-1",
+		BusinessID:  bizID,
+		AggregateID: store.remCtx.ReminderID,
+		EventType:   "payment_reminder.scheduled",
+		Attempts:    1,
+	}); err != nil {
+		t.Fatalf("expected disabled sms reminder to suppress cleanly, got %v", err)
+	}
+	if smsFake.calls != 0 || store.remStatuses[store.remCtx.ReminderID] != "failed" {
+		t.Fatalf("expected sms suppressed before enabling; calls=%d status=%s", smsFake.calls, store.remStatuses[store.remCtx.ReminderID])
+	}
+
+	store.prefs.SMSEnabled = true
+	store.remCtx.ReminderID = "77777777-7777-7777-7777-777777777777"
+	if err := svc.HandlePaymentReminder(context.Background(), outbox.Event{
+		ID:          "ev-rem-sms-2",
+		BusinessID:  bizID,
+		AggregateID: store.remCtx.ReminderID,
+		EventType:   "payment_reminder.scheduled",
+		Attempts:    1,
+	}); err != nil {
+		t.Fatalf("expected enabled sms reminder to send, got %v", err)
+	}
+	if smsFake.calls != 1 || store.remStatuses[store.remCtx.ReminderID] != "sent" || smsFake.last.To != "+919876543210" {
+		t.Fatalf("expected 1 sms send and sent status; calls=%d status=%s last=%+v", smsFake.calls, store.remStatuses[store.remCtx.ReminderID], smsFake.last)
+	}
+	if err := svc.HandlePaymentReminder(context.Background(), outbox.Event{
+		ID:          "ev-rem-sms-2",
+		BusinessID:  bizID,
+		AggregateID: store.remCtx.ReminderID,
+		EventType:   "payment_reminder.scheduled",
+		Attempts:    2,
+	}); err != nil {
+		t.Fatalf("expected duplicate sms reminder replay to skip cleanly, got %v", err)
+	}
+	if smsFake.calls != 1 {
+		t.Fatalf("expected idempotent skip on sms replay, got %d calls", smsFake.calls)
+	}
 }
 
 func TestNotificationsHandlerRBACAndValidation(t *testing.T) {
@@ -405,6 +539,18 @@ func TestNotificationsHandlerRBACAndValidation(t *testing.T) {
 	ownerHandler.ServeHTTP(badPref, httptest.NewRequest(http.MethodPatch, "/notification-preferences", bytes.NewBufferString(`{"notificationEmail":"not-an-email"}`)))
 	if badPref.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid notificationEmail = %d, want 422", badPref.Code)
+	}
+
+	badSMSPhone := httptest.NewRecorder()
+	ownerHandler.ServeHTTP(badSMSPhone, httptest.NewRequest(http.MethodPatch, "/notification-preferences", bytes.NewBufferString(`{"smsEnabled":true,"smsPhone":"123"}`)))
+	if badSMSPhone.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("short smsPhone = %d, want 422", badSMSPhone.Code)
+	}
+
+	okSMSPref := httptest.NewRecorder()
+	ownerHandler.ServeHTTP(okSMSPref, httptest.NewRequest(http.MethodPatch, "/notification-preferences", bytes.NewBufferString(`{"smsEnabled":true,"smsPhone":"+919876543210"}`)))
+	if okSMSPref.Code != http.StatusOK {
+		t.Fatalf("valid sms preferences = %d, want 200; body=%s", okSMSPref.Code, okSMSPref.Body.String())
 	}
 
 	badRead := httptest.NewRecorder()

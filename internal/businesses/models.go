@@ -6,12 +6,17 @@ import (
 )
 
 var (
-	ErrBusinessNotFound    = errors.New("business not found or inaccessible")
-	ErrNotBusinessMember   = errors.New("you are not an active member of this business")
-	ErrUnauthorizedAction  = errors.New("you do not have permission to perform this action in this business")
-	ErrMemberAlreadyExists = errors.New("user is already a member or invited to this business")
-	ErrMemberNotFound      = errors.New("member not found in this business")
-	ErrCannotRemoveOwner   = errors.New("the business owner cannot be removed")
+	ErrBusinessNotFound      = errors.New("business not found or inaccessible")
+	ErrNotBusinessMember     = errors.New("you are not an active member of this business")
+	ErrUnauthorizedAction    = errors.New("you do not have permission to perform this action in this business")
+	ErrMemberAlreadyExists   = errors.New("user is already a member or invited to this business")
+	ErrMemberNotFound        = errors.New("member not found in this business")
+	ErrCannotRemoveOwner     = errors.New("the business owner cannot be removed")
+	ErrInvitationNotFound    = errors.New("invitation not found")
+	ErrInvitationNotPending  = errors.New("invitation is no longer pending")
+	ErrBusinessSuspended     = errors.New("business is suspended")
+	ErrInvalidIdempotencyKey = errors.New("idempotency key cannot exceed 128 characters")
+	ErrIdempotencyConflict   = errors.New("idempotency key reused with different request")
 )
 
 type Business struct {
@@ -64,4 +69,14 @@ type UserBusinessSummary struct {
 	BusinessName string `json:"businessName"`
 	Role         string `json:"role"`
 	Status       string `json:"status"`
+}
+
+type PendingInvitation struct {
+	ID           string     `json:"id"`
+	BusinessID   string     `json:"businessId"`
+	BusinessName string     `json:"businessName"`
+	Role         string     `json:"role"`
+	Status       string     `json:"status"`
+	InvitedAt    *time.Time `json:"invitedAt"`
+	CreatedAt    time.Time  `json:"createdAt"`
 }

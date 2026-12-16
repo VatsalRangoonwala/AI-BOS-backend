@@ -149,6 +149,43 @@ func TestLoadFromValidatesAnalyticsAndNotificationSettings(t *testing.T) {
 	if !strings.Contains(err.Error(), "ANALYTICS_CACHE_TTL") || !strings.Contains(err.Error(), "WHATSAPP_PHONE_NUMBER_ID") {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
+
+	smsCfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":          "staging",
+		"DATABASE_URL":     "postgres://u:p@db:5432/aibos?sslmode=require",
+		"REDIS_URL":        "redis://cache:6379/0",
+		"JWT_SECRET":       "staging-secret-key-at-least-32-chars",
+		"FRONTEND_ORIGINS": "https://app.example.com",
+		"SMS_ENDPOINT":     "https://sms.example.com/v1/messages/",
+		"SMS_API_KEY":      "sms-secret",
+		"SMS_FROM":         "AI-BOS",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() with SMS gateway error = %v", err)
+	}
+	if smsCfg.Notification.SMSEndpoint != "https://sms.example.com/v1/messages" || smsCfg.Notification.SMSFrom != "AI-BOS" {
+		t.Fatalf("unexpected SMS config: %+v", smsCfg.Notification)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":     "local",
+		"SMS_API_KEY": "secret-sms-key",
+	}))
+	if err == nil || strings.Contains(err.Error(), "secret-sms-key") || !strings.Contains(err.Error(), "SMS_ENDPOINT") {
+		t.Fatalf("expected SMS_ENDPOINT error without secret leak, got %v", err)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":          "production",
+		"DATABASE_URL":     "postgres://u:p@db:5432/aibos?sslmode=require",
+		"REDIS_URL":        "rediss://:p@redis:6379/0",
+		"JWT_SECRET":       "prod-secret-key-at-least-32-characters",
+		"FRONTEND_ORIGINS": "https://app.example.com",
+		"SMS_ENDPOINT":     "http://sms.example.com/v1/messages",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "SMS_ENDPOINT must use HTTPS") || !strings.Contains(err.Error(), "SMS_API_KEY") {
+		t.Fatalf("expected production HTTPS & API key SMS validation error, got %v", err)
+	}
 }
 
 func TestLoadFromValidatesAISettings(t *testing.T) {
