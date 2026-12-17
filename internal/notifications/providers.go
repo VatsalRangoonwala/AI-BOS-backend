@@ -3,11 +3,18 @@ package notifications
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/mail"
+	"net/smtp"
+	"regexp"
 	"strings"
 	"time"
 
@@ -91,6 +98,33 @@ type ProviderBundle struct {
 	SMS      SMSSender
 }
 
+func resolveEmailProviderName(cfg config.NotificationConfig, isLocalOrTest bool) string {
+	provider := strings.ToLower(strings.TrimSpace(cfg.EmailProvider))
+	switch provider {
+	case "resend":
+		if strings.TrimSpace(cfg.ResendAPIKey) != "" {
+			return "resend"
+		}
+		return "unconfigured_resend"
+	case "smtp":
+		if strings.TrimSpace(cfg.SMTPAddr) != "" {
+			return "smtp"
+		}
+		return "unconfigured_smtp"
+	default:
+		switch {
+		case strings.TrimSpace(cfg.ResendAPIKey) != "":
+			return "resend"
+		case isLocalOrTest && strings.TrimSpace(cfg.SMTPAddr) != "":
+			return "smtp"
+		case isLocalOrTest:
+			return "local_noop"
+		default:
+			return "unconfigured_resend"
+		}
+	}
+}
+
 func NewProviderBundle(cfg config.NotificationConfig, isLocalOrTest bool) ProviderBundle {
 	timeout := cfg.HTTPTimeout
 	if timeout <= 0 {
@@ -99,11 +133,16 @@ func NewProviderBundle(cfg config.NotificationConfig, isLocalOrTest bool) Provid
 	httpClient := &http.Client{Timeout: timeout}
 
 	var emailSender EmailSender
-	if strings.TrimSpace(cfg.ResendAPIKey) != "" {
+	switch resolveEmailProviderName(cfg, isLocalOrTest) {
+	case "resend":
 		emailSender = NewResendEmailSender(cfg.ResendBaseURL, cfg.ResendAPIKey, cfg.EmailFrom, httpClient)
-	} else if isLocalOrTest {
+	case "smtp":
+		emailSender = NewSMTPEmailSender(cfg.SMTPAddr, cfg.SMTPUsername, cfg.SMTPPassword, cfg.EmailFrom, timeout)
+	case "local_noop":
 		emailSender = LocalNoopSender{}
-	} else {
+	case "unconfigured_smtp":
+		emailSender = UnconfiguredSender{Provider: "smtp"}
+	default:
 		emailSender = UnconfiguredSender{Provider: "resend"}
 	}
 
@@ -129,6 +168,27 @@ func NewProviderBundle(cfg config.NotificationConfig, isLocalOrTest bool) Provid
 		Email:    emailSender,
 		WhatsApp: waSender,
 		SMS:      smsSender,
+	}
+}
+
+// LogEmailProviderStatus logs the resolved email transport and warns about sandbox sender domains.
+func LogEmailProviderStatus(logger *slog.Logger, cfg config.NotificationConfig, isLocalOrTest bool) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	switch resolveEmailProviderName(cfg, isLocalOrTest) {
+	case "resend":
+		logger.Info("email provider configured", "provider", "resend")
+		fromLower := strings.ToLower(strings.TrimSpace(cfg.EmailFrom))
+		if strings.Contains(fromLower, "@resend.dev") || strings.Contains(fromLower, ".local") {
+			logger.Warn("EMAIL_FROM uses sandbox or local domain with Resend; Resend rejects external recipients until a verified domain is configured in EMAIL_FROM (or use EMAIL_PROVIDER=smtp with local Mailpit)")
+		}
+	case "smtp":
+		logger.Info("email provider configured", "provider", "smtp", "smtpAddr", cfg.SMTPAddr)
+	case "local_noop":
+		logger.Info("email provider configured", "provider", "local_noop")
+	default:
+		logger.Warn("email provider is not configured; email delivery will fail")
 	}
 }
 
@@ -230,14 +290,182 @@ func (s *ResendEmailSender) SendEmail(ctx context.Context, msg EmailMessage) (Se
 	}
 
 	permanent := resp.StatusCode == http.StatusBadRequest ||
+		resp.StatusCode == http.StatusUnauthorized ||
 		resp.StatusCode == http.StatusUnprocessableEntity ||
 		resp.StatusCode == http.StatusForbidden
 	return SendResult{}, &ProviderError{
 		Provider:  "resend",
 		Status:    resp.StatusCode,
-		Message:   fmt.Sprintf("HTTP %d", resp.StatusCode),
+		Message:   formatResendError(resp.StatusCode, respBytes),
 		Permanent: permanent,
 	}
+}
+
+var emailRedactPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+
+func redactEmailsInText(text string) string {
+	return emailRedactPattern.ReplaceAllStringFunc(text, func(match string) string {
+		return MaskDestination(ChannelEmail, match)
+	})
+}
+
+func formatResendError(statusCode int, body []byte) string {
+	var parsed struct {
+		Name    string `json:"name"`
+		Message string `json:"message"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &parsed) == nil {
+		msg := strings.TrimSpace(redactEmailsInText(parsed.Message))
+		name := strings.TrimSpace(parsed.Name)
+		if len(msg) > 200 {
+			msg = msg[:200] + "..."
+		}
+		switch {
+		case name != "" && msg != "":
+			return fmt.Sprintf("HTTP %d (%s): %s", statusCode, name, msg)
+		case msg != "":
+			return fmt.Sprintf("HTTP %d: %s", statusCode, msg)
+		case name != "":
+			return fmt.Sprintf("HTTP %d (%s)", statusCode, name)
+		}
+	}
+	return fmt.Sprintf("HTTP %d", statusCode)
+}
+
+// SMTPEmailSender delivers transactional emails over SMTP (for local Mailpit/SMTP relays).
+type SMTPEmailSender struct {
+	addr     string
+	username string
+	password string
+	from     string
+	timeout  time.Duration
+}
+
+// NewSMTPEmailSender creates an SMTP email sender targeting addr (host:port).
+func NewSMTPEmailSender(addr, username, password, from string, timeout time.Duration) *SMTPEmailSender {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &SMTPEmailSender{
+		addr:     strings.TrimSpace(addr),
+		username: strings.TrimSpace(username),
+		password: password,
+		from:     strings.TrimSpace(from),
+		timeout:  timeout,
+	}
+}
+
+func (s *SMTPEmailSender) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, error) {
+	fromHeader := sanitizeSMTPHeader(s.from)
+	fromAddr, err := mail.ParseAddress(fromHeader)
+	if err != nil || !strings.Contains(fromAddr.Address, "@") {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: true, Message: "invalid EMAIL_FROM sender address", Err: err}
+	}
+
+	toHeader := sanitizeSMTPHeader(msg.To)
+	toAddr, err := mail.ParseAddress(toHeader)
+	if err != nil || !strings.Contains(toAddr.Address, "@") {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: true, Message: "invalid recipient email address", Err: err}
+	}
+
+	subject := sanitizeSMTPHeader(msg.Subject)
+	msgID := newSMTPMessageID(fromAddr.Address)
+	rawMsg, err := buildSMTPRawMessage(fromHeader, toHeader, subject, msgID, msg.TextBody, msg.HTMLBody)
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: true, Message: "build SMTP message", Err: err}
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	var d net.Dialer
+	conn, err := d.DialContext(dialCtx, "tcp", s.addr)
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "connect SMTP server", Err: err}
+	}
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+
+	host, _, _ := net.SplitHostPort(s.addr)
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "SMTP handshake failed", Err: err}
+	}
+	defer func() { _ = client.Close() }()
+
+	if s.username != "" {
+		auth := smtp.PlainAuth("", s.username, s.password, host)
+		if err := client.Auth(auth); err != nil {
+			return SendResult{}, &ProviderError{Provider: "smtp", Permanent: true, Message: "SMTP authentication failed", Err: err}
+		}
+	}
+	if err := client.Mail(fromAddr.Address); err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "SMTP MAIL FROM failed", Err: err}
+	}
+	if err := client.Rcpt(toAddr.Address); err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: true, Message: "SMTP RCPT TO rejected", Err: err}
+	}
+	wc, err := client.Data()
+	if err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "SMTP DATA failed", Err: err}
+	}
+	if _, err := wc.Write(rawMsg); err != nil {
+		_ = wc.Close()
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "SMTP write failed", Err: err}
+	}
+	if err := wc.Close(); err != nil {
+		return SendResult{}, &ProviderError{Provider: "smtp", Permanent: false, Message: "SMTP commit failed", Err: err}
+	}
+	_ = client.Quit()
+
+	return SendResult{Provider: "smtp", ProviderMessageID: msgID}, nil
+}
+
+func sanitizeSMTPHeader(value string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(value))
+	return cleaned
+}
+
+func newSMTPMessageID(fromAddress string) string {
+	var buf [12]byte
+	_, _ = rand.Read(buf[:])
+	domain := "aibos.local"
+	if parts := strings.SplitN(fromAddress, "@", 2); len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+		domain = strings.TrimSpace(parts[1])
+	}
+	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(buf[:]), domain)
+}
+
+func buildSMTPRawMessage(from, to, subject, msgID, textBody, htmlBody string) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString("From: " + from + "\r\n")
+	buf.WriteString("To: " + to + "\r\n")
+	buf.WriteString("Subject: " + subject + "\r\n")
+	buf.WriteString("Message-ID: " + msgID + "\r\n")
+	buf.WriteString("MIME-Version: 1.0\r\n")
+
+	if strings.TrimSpace(htmlBody) == "" {
+		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+		buf.WriteString(textBody)
+		return buf.Bytes(), nil
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	boundary := "aibos-alt-" + hex.EncodeToString(rnd[:])
+	fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", boundary)
+	buf.WriteString("--" + boundary + "\r\n")
+	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+	buf.WriteString(textBody + "\r\n")
+	buf.WriteString("--" + boundary + "\r\n")
+	buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n\r\n")
+	buf.WriteString(htmlBody + "\r\n")
+	buf.WriteString("--" + boundary + "--\r\n")
+	return buf.Bytes(), nil
 }
 
 type WhatsAppCloudSender struct {

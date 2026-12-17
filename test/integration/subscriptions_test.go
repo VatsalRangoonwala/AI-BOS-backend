@@ -74,17 +74,7 @@ func TestPlansSubscriptionsWebhooksAndEntitlements(t *testing.T) {
 	staff2Email := fmt.Sprintf("staff2_sub_%s@example.com", suffix)
 
 	registerUser := func(email, name, biz string) (string, string) {
-		rec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-			"email":        email,
-			"password":     "PasswordStrong123!",
-			"fullName":     name,
-			"businessName": biz,
-		})
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("register %s = %d: %s", email, rec.Code, rec.Body.String())
-		}
-		var authEnv authResponseEnvelope
-		_ = json.Unmarshal(rec.Body.Bytes(), &authEnv)
+		authEnv, _ := registerVerifyAndLogin(t, handler, email, "PasswordStrong123!", name, biz)
 		meRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", authEnv.Data.AccessToken, nil)
 		var meEnv meResponseEnvelope
 		_ = json.Unmarshal(meRec.Body.Bytes(), &meEnv)

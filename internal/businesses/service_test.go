@@ -20,16 +20,24 @@ import (
 )
 
 type stubStore struct {
-	createFn      func(ctx context.Context, biz *businesses.Business, userID string) error
-	getFn         func(ctx context.Context, businessID, callerUserID string) (*businesses.Business, string, error)
-	updateFn      func(ctx context.Context, businessID, callerUserID string, input businesses.UpdateBusinessInput) (*businesses.Business, error)
-	listBizFn     func(ctx context.Context, userID string) ([]businesses.UserBusinessSummary, error)
-	listInvFn     func(ctx context.Context, userID string) ([]businesses.PendingInvitation, error)
-	acceptInvFn   func(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error)
-	listMembersFn func(ctx context.Context, businessID, callerUserID string) ([]businesses.MemberDetail, error)
-	inviteFn      func(ctx context.Context, businessID, callerUserID, email, role string) (*businesses.MemberDetail, error)
-	updateMemFn   func(ctx context.Context, businessID, callerUserID, memberID string, role, status *string) (*businesses.MemberDetail, error)
-	removeMemFn   func(ctx context.Context, businessID, callerUserID, memberID string) error
+	checkVerifiedFn func(ctx context.Context, userID string) error
+	createFn        func(ctx context.Context, biz *businesses.Business, userID string) error
+	getFn           func(ctx context.Context, businessID, callerUserID string) (*businesses.Business, string, error)
+	updateFn        func(ctx context.Context, businessID, callerUserID string, input businesses.UpdateBusinessInput) (*businesses.Business, error)
+	listBizFn       func(ctx context.Context, userID string) ([]businesses.UserBusinessSummary, error)
+	listInvFn       func(ctx context.Context, userID string) ([]businesses.PendingInvitation, error)
+	acceptInvFn     func(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error)
+	listMembersFn   func(ctx context.Context, businessID, callerUserID string) ([]businesses.MemberDetail, error)
+	inviteFn        func(ctx context.Context, businessID, callerUserID, email, role string) (*businesses.MemberDetail, error)
+	updateMemFn     func(ctx context.Context, businessID, callerUserID, memberID string, role, status *string) (*businesses.MemberDetail, error)
+	removeMemFn     func(ctx context.Context, businessID, callerUserID, memberID string) error
+}
+
+func (s *stubStore) CheckUserEmailVerified(ctx context.Context, userID string) error {
+	if s.checkVerifiedFn != nil {
+		return s.checkVerifiedFn(ctx, userID)
+	}
+	return nil
 }
 
 func (s *stubStore) CreateBusinessWithMember(ctx context.Context, biz *businesses.Business, userID string) error {
@@ -429,6 +437,57 @@ func TestBusinessHandlerAndTenantIsolation(t *testing.T) {
 		rProtected.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("remove owner status = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("Rejects unverified user on list, create, and tenant routes with 403 email_not_verified", func(t *testing.T) {
+		unverifiedToken, err := security.GenerateAccessToken("user-unverified", "unverified@example.com", jwtSecret, 15*time.Minute)
+		if err != nil {
+			t.Fatalf("generate unverified token: %v", err)
+		}
+		unverifiedStore := &stubStore{
+			checkVerifiedFn: func(_ context.Context, uid string) error {
+				if uid == "user-unverified" {
+					return businesses.ErrEmailNotVerified
+				}
+				return nil
+			},
+			getFn: func(_ context.Context, _ string, callerUserID string) (*businesses.Business, string, error) {
+				if callerUserID == "user-unverified" {
+					return nil, "", businesses.ErrEmailNotVerified
+				}
+				return &businesses.Business{ID: bizID, Name: "Owner Biz"}, "owner", nil
+			},
+		}
+		hUnv := businesses.NewHandler(businesses.NewService(unverifiedStore, nil))
+		rUnv := chi.NewRouter()
+		rUnv.Mount("/businesses", hUnv.Routes(jwtSecret))
+
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   string
+		}{
+			{http.MethodGet, "/businesses", ""},
+			{http.MethodPost, "/businesses", `{"name":"Blocked Biz"}`},
+			{http.MethodGet, "/businesses/" + bizID, ""},
+		} {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+unverifiedToken)
+			rec := httptest.NewRecorder()
+			rUnv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s %s status = %d, want 403; body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+			var errEnv struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &errEnv)
+			if errEnv.Error.Code != "email_not_verified" {
+				t.Fatalf("%s %s error.code = %q, want email_not_verified", tc.method, tc.path, errEnv.Error.Code)
+			}
 		}
 	})
 

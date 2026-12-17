@@ -192,12 +192,18 @@ func (m *AsyncAuthMailer) deliverWithRetry(parentCtx context.Context, job authEm
 			return
 		}
 		if notifications.IsPermanentProviderError(err) || attempt == m.maxAttempts {
-			m.logger.Warn("auth email delivery failed",
+			attrs := []any{
 				"kind", job.kind,
 				"destination", notifications.MaskDestination(notifications.ChannelEmail, job.message.To),
 				"attempt", attempt,
 				"permanent", notifications.IsPermanentProviderError(err),
-			)
+				"error", err.Error(),
+			}
+			var pErr *notifications.ProviderError
+			if errors.As(err, &pErr) && pErr.Status > 0 {
+				attrs = append(attrs, "status", pErr.Status, "provider", pErr.Provider)
+			}
+			m.logger.Warn("auth email delivery failed", attrs...)
 			return
 		}
 		timer := time.NewTimer(time.Duration(attempt) * m.retryDelay)

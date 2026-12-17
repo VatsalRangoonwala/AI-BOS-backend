@@ -80,18 +80,8 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 	bobEmail := fmt.Sprintf("bob_p4a_%s@example.com", suffix)
 	carolEmail := fmt.Sprintf("carol_staff_%s@example.com", suffix)
 
-	// Register Alice (Owner), Bob (Separate Tenant), and Carol (to invite as Staff into Alice's business)
-	aliceReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        aliceEmail,
-		"password":     "PasswordAlice123!",
-		"fullName":     "Alice Owner",
-		"businessName": "Alice Electronics",
-	})
-	if aliceReg.Code != http.StatusCreated {
-		t.Fatalf("alice register = %d: %s", aliceReg.Code, aliceReg.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	_ = json.Unmarshal(aliceReg.Body.Bytes(), &aliceAuth)
+	// Register & verify Alice (Owner), Bob (Separate Tenant), and Carol (to invite as Staff into Alice's business)
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, aliceEmail, "PasswordAlice123!", "Alice Owner", "Alice Electronics")
 	aliceToken := aliceAuth.Data.AccessToken
 
 	aliceMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
@@ -99,17 +89,7 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(aliceMe.Body.Bytes(), &aliceMeResp)
 	aliceBizID := aliceMeResp.Data.Memberships[0].BusinessID
 
-	bobReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        bobEmail,
-		"password":     "PasswordBob123!",
-		"fullName":     "Bob Owner",
-		"businessName": "Bob Stores",
-	})
-	if bobReg.Code != http.StatusCreated {
-		t.Fatalf("bob register = %d: %s", bobReg.Code, bobReg.Body.String())
-	}
-	var bobAuth authResponseEnvelope
-	_ = json.Unmarshal(bobReg.Body.Bytes(), &bobAuth)
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "PasswordBob123!", "Bob Owner", "Bob Stores")
 	bobToken := bobAuth.Data.AccessToken
 
 	bobMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobToken, nil)
@@ -117,17 +97,7 @@ func TestAnalyticsAndNotificationsEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(bobMe.Body.Bytes(), &bobMeResp)
 	bobBizID := bobMeResp.Data.Memberships[0].BusinessID
 
-	carolReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        carolEmail,
-		"password":     "PasswordCarol123!",
-		"fullName":     "Carol Staff",
-		"businessName": "Carol Personal",
-	})
-	if carolReg.Code != http.StatusCreated {
-		t.Fatalf("carol register = %d: %s", carolReg.Code, carolReg.Body.String())
-	}
-	var carolAuth authResponseEnvelope
-	_ = json.Unmarshal(carolReg.Body.Bytes(), &carolAuth)
+	carolAuth, _ := registerVerifyAndLogin(t, handler, carolEmail, "PasswordCarol123!", "Carol Staff", "Carol Personal")
 	carolToken := carolAuth.Data.AccessToken
 
 	// Invite Carol as staff and activate her membership

@@ -260,27 +260,34 @@ func TestOpenAPIEnvelopeErrorAndSchemaContract(t *testing.T) {
 	degradedSrv.Handler().ServeHTTP(rec503, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	assertErrorEnvelope(t, rec503, http.StatusServiceUnavailable, "dependency_unavailable")
 
-	// 3. Register Alice & Bob -> validate AuthResponse contract
+	// 3. Register Alice & Bob -> verify email -> login -> validate AuthResponse contract
 	regAlice := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
 		"email":        aliceEmail,
 		"password":     "ContractPass!123",
 		"fullName":     "Contract Alice",
 		"businessName": "Contract Store A",
 	})
-	aliceAuthData := assertSuccessEnvelope(t, regAlice, http.StatusCreated, "")
+	aliceRegData := assertSuccessEnvelope(t, regAlice, http.StatusCreated, "")
+	if aliceRegData["verificationRequired"] != true {
+		t.Fatalf("expected verificationRequired=true on register, got %+v", aliceRegData)
+	}
+	aliceVerifyRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/verify-email", "", map[string]any{
+		"token": capturedAuthEmails.LatestVerificationToken(aliceEmail),
+	})
+	assertSuccessEnvelope(t, aliceVerifyRec, http.StatusOK, "")
+
+	loginAlice := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"email":    aliceEmail,
+		"password": "ContractPass!123",
+	})
+	aliceAuthData := assertSuccessEnvelope(t, loginAlice, http.StatusOK, "")
 	aliceToken, _ := aliceAuthData["accessToken"].(string)
 	if aliceToken == "" || aliceAuthData["tokenType"] != "Bearer" {
 		t.Fatalf("unexpected AuthTokensData: %+v", aliceAuthData)
 	}
 
-	regBob := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
-		"email":        bobEmail,
-		"password":     "ContractPass!123",
-		"fullName":     "Contract Bob",
-		"businessName": "Contract Store B",
-	})
-	bobAuthData := assertSuccessEnvelope(t, regBob, http.StatusCreated, "")
-	bobToken, _ := bobAuthData["accessToken"].(string)
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "ContractPass!123", "Contract Bob", "Contract Store B")
+	bobToken := bobAuth.Data.AccessToken
 
 	meAlice := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
 	meData := assertSuccessEnvelope(t, meAlice, http.StatusOK, "")

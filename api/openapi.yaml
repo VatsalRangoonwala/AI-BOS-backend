@@ -125,7 +125,7 @@ paths:
     post:
       operationId: register
       summary: Register a new user account
-      description: Registers a user with email and password, creates an optional initial business, and returns auth tokens.
+      description: Registers an unverified user account, provisions an initial business, and dispatches an email verification link. Does not issue session tokens until the email address is verified.
       security: []
       requestBody:
         required: true
@@ -135,14 +135,14 @@ paths:
               $ref: "#/components/schemas/RegisterRequest"
       responses:
         "201":
-          description: User registered successfully.
+          description: User registered; email verification is required before sign-in.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/RequestId"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                $ref: "#/components/schemas/RegisterResponse"
         "400":
           $ref: "#/components/responses/BadRequestError"
         "409":
@@ -154,7 +154,7 @@ paths:
     post:
       operationId: login
       summary: Authenticate with email and password
-      description: Validates user credentials and issues an access token along with a rotating refresh token.
+      description: Validates user credentials, requires a verified active account, and issues an access token along with a rotating refresh token.
       security: []
       requestBody:
         required: true
@@ -176,6 +176,8 @@ paths:
           $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
 
   /api/v1/auth/refresh:
     post:
@@ -230,12 +232,19 @@ paths:
     post:
       operationId: resendVerificationEmail
       summary: Resend email verification link
-      description: Generates a fresh email verification token and dispatches a verification email to the authenticated user if not yet verified.
+      description: Generates a fresh email verification token and dispatches a verification email for an unverified account. Accepts either an authenticated session or a JSON `{ "email" }` payload without leaking account existence.
       security:
+        - {}
         - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResendVerificationRequest"
       responses:
         "200":
-          description: Verification email queued if the account is not yet verified.
+          description: Verification email queued if the account exists and is not yet verified.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/RequestId"
@@ -243,8 +252,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessMessageResponse"
-        "401":
-          $ref: "#/components/responses/UnauthorizedError"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
         "429":
@@ -3466,6 +3475,14 @@ components:
           type: string
           minLength: 1
 
+    ResendVerificationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+
     ForgotPasswordRequest:
       type: object
       additionalProperties: false
@@ -3532,6 +3549,31 @@ components:
         updatedAt:
           type: string
           format: date-time
+
+    RegisterResultData:
+      type: object
+      additionalProperties: false
+      required:
+        - verificationRequired
+        - message
+        - user
+      properties:
+        verificationRequired:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Account created. Please verify your email address before signing in.
+        user:
+          $ref: "#/components/schemas/UserData"
+
+    RegisterResponse:
+      allOf:
+        - $ref: "#/components/schemas/StandardSuccessResponse"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/RegisterResultData"
 
     AuthTokensData:
       type: object

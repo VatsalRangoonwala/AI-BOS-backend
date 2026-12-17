@@ -107,18 +107,45 @@ func (r *Repository) CreateBusinessWithMember(ctx context.Context, biz *Business
 	return nil
 }
 
-// GetBusinessByID scopes the fetch to verify caller's active membership in the business.
+// CheckUserEmailVerified confirms the caller exists, is active, and has verified their email.
+func (r *Repository) CheckUserEmailVerified(ctx context.Context, userID string) error {
+	var status string
+	var verifiedAt *time.Time
+	err := r.pool.QueryRow(ctx, `
+		SELECT status, verified_at
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(&status, &verifiedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotBusinessMember
+		}
+		return fmt.Errorf("check user email verified: %w", err)
+	}
+	if status == "unverified" || verifiedAt == nil {
+		return ErrEmailNotVerified
+	}
+	if status != "active" {
+		return ErrUnauthorizedAction
+	}
+	return nil
+}
+
+// GetBusinessByID scopes the fetch to verify caller's active membership and verified account.
 func (r *Repository) GetBusinessByID(ctx context.Context, businessID string, callerUserID string) (*Business, string, error) {
 	query := `
 		SELECT b.id, b.name, b.legal_name, b.phone, b.address, b.timezone,
 		       b.currency, b.invoice_prefix, b.invoice_sequence, b.status, b.created_at, b.updated_at,
-		       m.role
+		       m.role, u.status, u.verified_at
 		FROM businesses b
 		INNER JOIN memberships m ON m.business_id = b.id
+		INNER JOIN users u ON u.id = m.user_id
 		WHERE b.id = $1 AND m.user_id = $2 AND m.status = 'active'
 	`
 	var b Business
 	var role string
+	var userStatus string
+	var verifiedAt *time.Time
 	err := r.pool.QueryRow(ctx, query, businessID, callerUserID).Scan(
 		&b.ID,
 		&b.Name,
@@ -133,12 +160,20 @@ func (r *Repository) GetBusinessByID(ctx context.Context, businessID string, cal
 		&b.CreatedAt,
 		&b.UpdatedAt,
 		&role,
+		&userStatus,
+		&verifiedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", ErrBusinessNotFound
 		}
 		return nil, "", fmt.Errorf("get business by id: %w", err)
+	}
+	if userStatus == "unverified" || verifiedAt == nil {
+		return nil, "", ErrEmailNotVerified
+	}
+	if userStatus != "active" {
+		return nil, "", ErrBusinessNotFound
 	}
 	return &b, role, nil
 }
@@ -206,13 +241,15 @@ func (r *Repository) UpdateBusiness(ctx context.Context, businessID string, call
 	return biz, nil
 }
 
-// ListBusinessesForUser returns all businesses where the user has active membership.
+// ListBusinessesForUser returns all businesses where the verified user has active membership.
 func (r *Repository) ListBusinessesForUser(ctx context.Context, userID string) ([]UserBusinessSummary, error) {
 	query := `
 		SELECT b.id, b.name, m.role, m.status
 		FROM businesses b
 		INNER JOIN memberships m ON m.business_id = b.id
+		INNER JOIN users u ON u.id = m.user_id
 		WHERE m.user_id = $1 AND m.status = 'active'
+		  AND u.status = 'active' AND u.verified_at IS NOT NULL
 		ORDER BY b.created_at ASC
 	`
 	rows, err := r.pool.Query(ctx, query, userID)
@@ -271,10 +308,11 @@ func (r *Repository) AcceptInvitation(ctx context.Context, userID, invitationID 
 
 	var member MemberDetail
 	var bizStatus string
+	var verifiedAt *time.Time
 	err = tx.QueryRow(ctx, `
 		SELECT m.id, m.business_id, m.user_id, m.role, m.status, m.created_at, m.updated_at,
 		       b.status,
-		       u.id, u.email, u.full_name, u.status
+		       u.id, u.email, u.full_name, u.status, u.verified_at
 		FROM memberships m
 		INNER JOIN businesses b ON b.id = m.business_id
 		INNER JOIN users u ON u.id = m.user_id
@@ -283,13 +321,19 @@ func (r *Repository) AcceptInvitation(ctx context.Context, userID, invitationID 
 	`, invitationID, userID).Scan(
 		&member.ID, &member.BusinessID, &member.UserID, &member.Role, &member.Status, &member.CreatedAt, &member.UpdatedAt,
 		&bizStatus,
-		&member.User.ID, &member.User.Email, &member.User.FullName, &member.User.Status,
+		&member.User.ID, &member.User.Email, &member.User.FullName, &member.User.Status, &verifiedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrInvitationNotFound
 		}
 		return nil, fmt.Errorf("fetch invitation for accept: %w", err)
+	}
+	if member.User.Status == "unverified" || verifiedAt == nil {
+		return nil, ErrEmailNotVerified
+	}
+	if member.User.Status != "active" {
+		return nil, ErrUnauthorizedAction
 	}
 
 	endpoint := "members.accept_invitation:" + invitationID

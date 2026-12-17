@@ -135,6 +135,7 @@ func run(bootstrapLogger *slog.Logger) error {
 
 	notifRepo := notifications.NewRepository(database.RawPool())
 	notifProviders := notifications.NewProviderBundle(cfg.Notification, isLocalOrTest)
+	notifications.LogEmailProviderStatus(logger, cfg.Notification, isLocalOrTest)
 	notifService := notifications.NewService(notifRepo, notifProviders, subService)
 	notifHandler := notifications.NewHandler(notifService)
 

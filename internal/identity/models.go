@@ -12,6 +12,7 @@ var (
 	ErrSessionNotFound    = errors.New("session not found or expired")
 	ErrTokenInvalid       = errors.New("token is invalid or expired")
 	ErrAccountSuspended   = errors.New("account is suspended")
+	ErrEmailNotVerified   = errors.New("email address is not verified")
 	ErrPasswordTooShort   = errors.New("password must be at least 8 characters")
 )
 
@@ -56,6 +57,13 @@ type AuthTokens struct {
 	TokenType    string `json:"tokenType"`
 	ExpiresIn    int    `json:"expiresIn"`
 	User         *User  `json:"user"`
+}
+
+// RegisterResult represents the response returned after creating an unverified account.
+type RegisterResult struct {
+	VerificationRequired bool   `json:"verificationRequired"`
+	Message              string `json:"message"`
+	User                 *User  `json:"user"`
 }
 
 type UpdateProfileInput struct {

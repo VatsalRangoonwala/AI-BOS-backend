@@ -161,7 +161,9 @@ func (r *Repository) UpdateUserProfile(ctx context.Context, userID, fullName str
 func (r *Repository) SetEmailVerified(ctx context.Context, userID string) error {
 	query := `
 		UPDATE users
-		SET status = 'active', verified_at = NOW(), updated_at = NOW()
+		SET status = CASE WHEN status = 'unverified' THEN 'active' ELSE status END,
+		    verified_at = COALESCE(verified_at, NOW()),
+		    updated_at = NOW()
 		WHERE id = $1
 	`
 	tag, err := r.pool.Exec(ctx, query, userID)

@@ -109,8 +109,10 @@ The committed `.env.example` contains local-only values. The application does no
 | `METRICS_ENABLED`, `METRICS_TOKEN`, `WORKER_METRICS_ADDR` | Prometheus `/metrics` endpoint toggle, optional bearer auth, and optional worker metrics bind address | `true`, None, None |
 | `ANALYTICS_CACHE_TTL` | Redis read-through cache TTL for dashboard/analytics | `15s` |
 | `NOTIFICATION_HTTP_TIMEOUT` | HTTP timeout for Resend/WhatsApp API calls | `10s` |
-| `EMAIL_FROM` | Sender address for Resend email delivery | `AI-BOS <noreply@aibos.local>` |
-| `RESEND_API_KEY`, `RESEND_BASE_URL` | Resend email API key (local uses noop when unset) and endpoint | None / `https://api.resend.com` |
+| `EMAIL_PROVIDER` | Email transport mode: `auto`, `resend`, or `smtp` (`smtp` is local/test only) | `auto` |
+| `EMAIL_FROM` | Sender address for Resend/SMTP email delivery (production requires verified domain) | `AI-BOS <noreply@aibos.local>` |
+| `RESEND_API_KEY`, `RESEND_BASE_URL` | Resend email API key (local uses Mailpit SMTP or noop when unset) and endpoint | None / `https://api.resend.com` |
+| `SMTP_ADDR`, `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional local/test SMTP host:port (e.g. `mailpit:1025`, UI `http://localhost:8025`) and auth credentials | None |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BASE_URL` | WhatsApp Cloud API credentials and endpoint | None / `https://graph.facebook.com/v21.0` |
 | `SMS_ENDPOINT`, `SMS_API_KEY`, `SMS_FROM` | Generic HTTP SMS gateway endpoint, bearer key, and sender ID (local uses noop when `SMS_ENDPOINT` is unset) | None |
 | `AI_PROVIDER`, `AI_MODEL` | Active AI provider (`gemini` or `openai`; defaults to `gemini`, or `openai` if only `OPENAI_API_KEY` is set) and optional model override | `gemini` / None |

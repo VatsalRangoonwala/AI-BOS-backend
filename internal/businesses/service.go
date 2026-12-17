@@ -11,6 +11,7 @@ import (
 
 // Store defines business and membership persistence operations required by Service.
 type Store interface {
+	CheckUserEmailVerified(ctx context.Context, userID string) error
 	CreateBusinessWithMember(ctx context.Context, biz *Business, userID string) error
 	GetBusinessByID(ctx context.Context, businessID string, callerUserID string) (*Business, string, error)
 	UpdateBusiness(ctx context.Context, businessID string, callerUserID string, input UpdateBusinessInput) (*Business, error)
@@ -61,7 +62,14 @@ func NewService(repo Store, auditLogger audit.Logger, entitlements ...TeamEntitl
 	}
 }
 
+func (s *Service) CheckUserEmailVerified(ctx context.Context, userID string) error {
+	return s.repo.CheckUserEmailVerified(ctx, userID)
+}
+
 func (s *Service) CreateBusiness(ctx context.Context, userID string, input CreateBusinessInput, meta RequestMeta) (*Business, error) {
+	if err := s.repo.CheckUserEmailVerified(ctx, userID); err != nil {
+		return nil, err
+	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return nil, errors.New("business name is required")

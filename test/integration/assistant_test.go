@@ -191,6 +191,10 @@ func setupAssistantAppWithProvider(t *testing.T, provider, baseURL string, month
 		jwtSecret,
 		15*time.Minute,
 		7*24*time.Hour,
+		identity.ServiceOptions{
+			EmailSender: capturedAuthEmails,
+			FrontendURL: "http://localhost:3000",
+		},
 	)
 	identityHandler := identity.NewHandler(identityService, bizService, rateLimiter, false)
 
@@ -229,17 +233,7 @@ func TestAIAssistantEndToEndPostgresAndRedis(t *testing.T) {
 	staffEmail := fmt.Sprintf("carol_ai_%s@example.com", suffix)
 	outsiderEmail := fmt.Sprintf("bob_ai_%s@example.com", suffix)
 
-	ownerReg := doRequest(t, defaultHandler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        ownerEmail,
-		"password":     "PasswordAlice123!",
-		"fullName":     "Alice Owner",
-		"businessName": "Alice AI Store",
-	})
-	if ownerReg.Code != http.StatusCreated {
-		t.Fatalf("owner register = %d: %s", ownerReg.Code, ownerReg.Body.String())
-	}
-	var ownerAuth authResponseEnvelope
-	_ = json.Unmarshal(ownerReg.Body.Bytes(), &ownerAuth)
+	ownerAuth, _ := registerVerifyAndLogin(t, defaultHandler, ownerEmail, "PasswordAlice123!", "Alice Owner", "Alice AI Store")
 	ownerToken := ownerAuth.Data.AccessToken
 
 	ownerMe := doRequest(t, defaultHandler, http.MethodGet, "/api/v1/me", ownerToken, nil)
@@ -247,15 +241,8 @@ func TestAIAssistantEndToEndPostgresAndRedis(t *testing.T) {
 	_ = json.Unmarshal(ownerMe.Body.Bytes(), &ownerMeEnv)
 	aliceBizID := ownerMeEnv.Data.Memberships[0].BusinessID
 
-	// Register Carol (staff in Alice's business) & Bob (outsider business)
-	staffReg := doRequest(t, defaultHandler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        staffEmail,
-		"password":     "PasswordCarol123!",
-		"fullName":     "Carol Staff",
-		"businessName": "Carol Side Biz",
-	})
-	var staffAuth authResponseEnvelope
-	_ = json.Unmarshal(staffReg.Body.Bytes(), &staffAuth)
+	// Register & verify Carol (staff in Alice's business) & Bob (outsider business)
+	staffAuth, _ := registerVerifyAndLogin(t, defaultHandler, staffEmail, "PasswordCarol123!", "Carol Staff", "Carol Side Biz")
 	staffToken := staffAuth.Data.AccessToken
 
 	_ = doRequest(t, defaultHandler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invitations", ownerToken, map[string]string{
@@ -269,14 +256,7 @@ func TestAIAssistantEndToEndPostgresAndRedis(t *testing.T) {
 		t.Fatalf("activate staff membership: %v", err)
 	}
 
-	outsiderReg := doRequest(t, defaultHandler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        outsiderEmail,
-		"password":     "PasswordBob123!",
-		"fullName":     "Bob Outsider",
-		"businessName": "Bob Store",
-	})
-	var outsiderAuth authResponseEnvelope
-	_ = json.Unmarshal(outsiderReg.Body.Bytes(), &outsiderAuth)
+	outsiderAuth, _ := registerVerifyAndLogin(t, defaultHandler, outsiderEmail, "PasswordBob123!", "Bob Outsider", "Bob Store")
 	outsiderToken := outsiderAuth.Data.AccessToken
 
 	// Seed customer, product, and confirmed order/invoice in Alice's business
@@ -735,17 +715,7 @@ func TestGeminiProviderEndToEndPostgresAndRedis(t *testing.T) {
 	defer func() { _ = cache.Close() }()
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	reg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        fmt.Sprintf("gemini_e2e_%s@example.com", suffix),
-		"password":     "PasswordGem123!",
-		"fullName":     "Gemini Owner",
-		"businessName": "Gemini Store",
-	})
-	if reg.Code != http.StatusCreated {
-		t.Fatalf("register = %d: %s", reg.Code, reg.Body.String())
-	}
-	var authEnv authResponseEnvelope
-	_ = json.Unmarshal(reg.Body.Bytes(), &authEnv)
+	authEnv, _ := registerVerifyAndLogin(t, handler, fmt.Sprintf("gemini_e2e_%s@example.com", suffix), "PasswordGem123!", "Gemini Owner", "Gemini Store")
 	token := authEnv.Data.AccessToken
 
 	meRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", token, nil)

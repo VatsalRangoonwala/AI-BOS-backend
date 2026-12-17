@@ -144,6 +144,10 @@ func (h *Handler) ResolveTenant(next http.Handler) http.Handler {
 
 		_, role, err := h.businessService.GetBusiness(r.Context(), businessID, user.ID)
 		if err != nil {
+			if errors.Is(err, ErrEmailNotVerified) {
+				httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before accessing business workspaces", nil, nil)
+				return
+			}
 			httpserver.RespondError(w, r, http.StatusForbidden, "forbidden", "You do not have access to this business", nil, nil)
 			return
 		}
@@ -199,6 +203,15 @@ func (h *Handler) ListBusinesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.businessService.CheckUserEmailVerified(r.Context(), user.ID); err != nil {
+		if errors.Is(err, ErrEmailNotVerified) {
+			httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before accessing business workspaces", nil, nil)
+			return
+		}
+		httpserver.RespondError(w, r, http.StatusForbidden, "forbidden", "Account is not active", nil, nil)
+		return
+	}
+
 	list, err := h.businessService.ListUserBusinesses(r.Context(), user.ID)
 	if err != nil {
 		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to retrieve businesses", nil, nil)
@@ -247,6 +260,10 @@ func (h *Handler) CreateBusiness(w http.ResponseWriter, r *http.Request) {
 
 	biz, err := h.businessService.CreateBusiness(r.Context(), user.ID, CreateBusinessInput(req), meta)
 	if err != nil {
+		if errors.Is(err, ErrEmailNotVerified) {
+			httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before creating a business", nil, nil)
+			return
+		}
 		httpserver.RespondError(w, r, http.StatusBadRequest, "creation_failed", err.Error(), nil, nil)
 		return
 	}

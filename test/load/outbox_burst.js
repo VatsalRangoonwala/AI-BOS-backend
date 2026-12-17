@@ -3,6 +3,7 @@ import { check, sleep } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const MAILPIT_URL = (__ENV.MAILPIT_URL || 'http://localhost:8025').replace(/\/+$/, '');
 const BURST_VUS = Number(__ENV.BURST_VUS || 50);
 const BURST_DURATION = __ENV.BURST_DURATION || '30s';
 
@@ -31,20 +32,75 @@ export const options = {
   },
 };
 
-export function setup() {
-  const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
-  const regRes = http.post(
-    `${BASE_URL}/api/v1/auth/register`,
-    JSON.stringify({
-      email: `k6_burst_${suffix}@example.com`,
-      password: 'BurstTestPassword!123',
-      fullName: 'K6 Burst Owner',
-      businessName: `K6 Burst Store ${suffix}`,
-    }),
+function obtainAccessToken(suffix) {
+  if (__ENV.AUTH_TOKEN) {
+    return __ENV.AUTH_TOKEN;
+  }
+
+  let email = __ENV.LOGIN_EMAIL;
+  const password = __ENV.LOGIN_PASSWORD || 'BurstTestPassword!123';
+
+  if (!email) {
+    email = `k6_burst_${suffix}@example.com`;
+    const regRes = http.post(
+      `${BASE_URL}/api/v1/auth/register`,
+      JSON.stringify({
+        email,
+        password,
+        fullName: 'K6 Burst Owner',
+        businessName: `K6 Burst Store ${suffix}`,
+      }),
+      { headers: { 'Content-Type': 'application/json' } }
+    );
+    check(regRes, { 'burst setup register 201': (r) => r.status === 201 });
+
+    let verificationToken = null;
+    for (let attempt = 0; attempt < 20 && !verificationToken; attempt++) {
+      const listRes = http.get(`${MAILPIT_URL}/api/v1/messages?limit=20`);
+      if (listRes.status === 200) {
+        const messages = listRes.json('messages') || [];
+        const matchMsg = messages.find(
+          (m) =>
+            Array.isArray(m.To) &&
+            m.To.some((addr) => addr && String(addr.Address).toLowerCase() === email.toLowerCase())
+        );
+        if (matchMsg && matchMsg.ID) {
+          const detailRes = http.get(`${MAILPIT_URL}/api/v1/message/${matchMsg.ID}`);
+          if (detailRes.status === 200) {
+            const body = `${detailRes.json('Text') || ''} ${detailRes.json('HTML') || ''}`;
+            const tokenMatch = body.match(/verify-email\?token=([A-Za-z0-9._-]+)/);
+            if (tokenMatch && tokenMatch[1]) {
+              verificationToken = tokenMatch[1];
+              break;
+            }
+          }
+        }
+      }
+      sleep(0.25);
+    }
+    check(verificationToken, { 'burst mailpit verification token found': (t) => Boolean(t) });
+    if (!verificationToken) {
+      throw new Error(`Could not find verification token in Mailpit (${MAILPIT_URL}) for ${email}; pass LOGIN_EMAIL/LOGIN_PASSWORD or AUTH_TOKEN.`);
+    }
+
+    const verifyRes = http.get(
+      `${BASE_URL}/api/v1/auth/verify-email?token=${encodeURIComponent(verificationToken)}`
+    );
+    check(verifyRes, { 'burst setup verify-email 200': (r) => r.status === 200 });
+  }
+
+  const loginRes = http.post(
+    `${BASE_URL}/api/v1/auth/login`,
+    JSON.stringify({ email, password }),
     { headers: { 'Content-Type': 'application/json' } }
   );
-  check(regRes, { 'burst setup register 201': (r) => r.status === 201 });
-  const token = regRes.json('data.accessToken');
+  check(loginRes, { 'burst setup login 200': (r) => r.status === 200 });
+  return loginRes.json('data.accessToken');
+}
+
+export function setup() {
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+  const token = obtainAccessToken(suffix);
   const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
 
   const meRes = http.get(`${BASE_URL}/api/v1/me`, { headers: authHeaders });

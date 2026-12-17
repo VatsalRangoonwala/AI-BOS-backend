@@ -1,10 +1,12 @@
 package notifications
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -230,13 +232,27 @@ func TestMaskingAndProviderSenders(t *testing.T) {
 	}
 
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"statusCode":403,"name":"validation_error","message":"You can only send testing emails to your own email address (owner@gmail.com). Verify a domain at resend.com/domains."}`))
 	}))
 	defer errSrv.Close()
 	badResend := NewResendEmailSender(errSrv.URL, "re_key", "from@example.com", errSrv.Client())
 	_, err = badResend.SendEmail(context.Background(), EmailMessage{To: "bad", Subject: "x", TextBody: "y"})
 	if !IsPermanentProviderError(err) {
-		t.Fatalf("expected 422 from Resend to be permanent provider error, got %v", err)
+		t.Fatalf("expected 403 from Resend to be permanent provider error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "owner@gmail.com") || !strings.Contains(err.Error(), "o****@gmail.com") || !strings.Contains(err.Error(), "validation_error") {
+		t.Fatalf("expected masked email and provider error details, got %q", err.Error())
+	}
+
+	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"name":"invalid_api_key","message":"API key is invalid"}`))
+	}))
+	defer unauthSrv.Close()
+	_, err = NewResendEmailSender(unauthSrv.URL, "re_bad", "from@example.com", unauthSrv.Client()).SendEmail(context.Background(), EmailMessage{To: "user@example.com", Subject: "x", TextBody: "y"})
+	if !IsPermanentProviderError(err) {
+		t.Fatalf("expected 401 from Resend to be permanent provider error, got %v", err)
 	}
 
 	waSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -561,4 +577,87 @@ func TestNotificationsHandlerRBACAndValidation(t *testing.T) {
 
 	var emptyErr error
 	_ = errors.Is(emptyErr, ErrNotificationNotFound)
+}
+
+func TestSMTPEmailSenderAndProviderSelection(t *testing.T) {
+	t.Parallel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock smtp: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	received := make(chan string, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte("220 localhost ESMTP mock\r\n"))
+
+		var msgBuf strings.Builder
+		inData := false
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				break
+			}
+			if inData {
+				if line == ".\r\n" {
+					inData = false
+					_, _ = conn.Write([]byte("250 OK\r\n"))
+					continue
+				}
+				msgBuf.WriteString(line)
+				continue
+			}
+			upper := strings.ToUpper(strings.TrimSpace(line))
+			switch {
+			case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
+				_, _ = conn.Write([]byte("250 localhost\r\n"))
+			case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
+				_, _ = conn.Write([]byte("250 OK\r\n"))
+			case upper == "DATA":
+				inData = true
+				_, _ = conn.Write([]byte("354 End data with <CR><LF>.<CR><LF>\r\n"))
+			case upper == "QUIT":
+				_, _ = conn.Write([]byte("221 Bye\r\n"))
+				received <- msgBuf.String()
+				return
+			default:
+				_, _ = conn.Write([]byte("250 OK\r\n"))
+			}
+		}
+	}()
+
+	bundle := NewProviderBundle(config.NotificationConfig{
+		EmailProvider: "smtp",
+		SMTPAddr:      ln.Addr().String(),
+		EmailFrom:     "AI-BOS <noreply@aibos.local>",
+		HTTPTimeout:   2 * time.Second,
+	}, true)
+
+	res, err := bundle.Email.SendEmail(context.Background(), EmailMessage{
+		To:       "owner@example.com",
+		Subject:  "Verify\r\nBcc: evil@attacker.com",
+		TextBody: "Verify here",
+		HTMLBody: "<p>Verify here</p>",
+	})
+	if err != nil {
+		t.Fatalf("SMTP SendEmail error: %v", err)
+	}
+	if res.Provider != "smtp" || res.ProviderMessageID == "" {
+		t.Fatalf("unexpected smtp result: %+v", res)
+	}
+
+	raw := <-received
+	if strings.Contains(raw, "\r\nBcc: evil@attacker.com") {
+		t.Fatalf("SMTP header injection not sanitized: %s", raw)
+	}
+	if !strings.Contains(raw, "Verify here") || !strings.Contains(raw, "<p>Verify here</p>") {
+		t.Fatalf("expected text and HTML parts in SMTP payload: %s", raw)
+	}
 }

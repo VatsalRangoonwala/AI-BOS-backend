@@ -36,17 +36,7 @@ func TestConcurrentAPILatencyAndOutboxBurst(t *testing.T) {
 	defer cancel()
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	regRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        fmt.Sprintf("burst_%s@example.com", suffix),
-		"password":     "BurstTestPass!123",
-		"fullName":     "Burst Owner",
-		"businessName": "Burst Warehouse",
-	})
-	if regRec.Code != http.StatusCreated {
-		t.Fatalf("register = %d: %s", regRec.Code, regRec.Body.String())
-	}
-	var regAuth authResponseEnvelope
-	_ = json.Unmarshal(regRec.Body.Bytes(), &regAuth)
+	regAuth, _ := registerVerifyAndLogin(t, handler, fmt.Sprintf("burst_%s@example.com", suffix), "BurstTestPass!123", "Burst Owner", "Burst Warehouse")
 	token := regAuth.Data.AccessToken
 
 	meRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", token, nil)

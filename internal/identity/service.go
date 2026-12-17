@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func NewService(
 	}
 }
 
-func (s *Service) Register(ctx context.Context, input RegisterInput, meta RequestMeta) (*AuthTokens, error) {
+func (s *Service) Register(ctx context.Context, input RegisterInput, meta RequestMeta) (*RegisterResult, error) {
 	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
 	fullName := strings.TrimSpace(input.FullName)
 	if len(input.Password) < 8 {
@@ -131,6 +132,9 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, meta Reques
 	}
 	if input.Email == "" || fullName == "" {
 		return nil, errors.New("email and fullName are required")
+	}
+	if parsedEmail, mailErr := mail.ParseAddress(input.Email); mailErr != nil || !strings.EqualFold(parsedEmail.Address, input.Email) {
+		return nil, errors.New("a valid email address is required")
 	}
 
 	passwordHash, err := security.HashPassword(input.Password)
@@ -144,7 +148,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, meta Reques
 		Email:        input.Email,
 		PasswordHash: passwordHash,
 		FullName:     fullName,
-		Status:       "active",
+		Status:       "unverified",
 	}
 	if trimmedMobile := strings.TrimSpace(input.Mobile); trimmedMobile != "" {
 		user.Mobile = &trimmedMobile
@@ -174,31 +178,6 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, meta Reques
 		}
 	}
 
-	rawRefreshToken, err := security.GenerateRandomToken(32)
-	if err != nil {
-		return nil, fmt.Errorf("generate refresh token: %w", err)
-	}
-
-	now := time.Now().UTC()
-	session := &RefreshSession{
-		ID:         uuid.NewString(),
-		UserID:     user.ID,
-		TokenHash:  security.HashToken(rawRefreshToken),
-		DeviceInfo: meta.UserAgent,
-		IPAddress:  meta.IPAddress,
-		ExpiresAt:  now.Add(s.sessionTTL),
-		LastSeenAt: now,
-		CreatedAt:  now,
-	}
-	if err := s.userRepo.CreateRefreshSession(ctx, session); err != nil {
-		return nil, fmt.Errorf("create refresh session: %w", err)
-	}
-
-	accessToken, err := security.GenerateAccessToken(user.ID, user.Email, s.jwtSecret, s.tokenTTL)
-	if err != nil {
-		return nil, fmt.Errorf("generate access token: %w", err)
-	}
-
 	if verifyToken, tokenErr := s.issueVerificationToken(ctx, user.ID); tokenErr != nil {
 		s.logger.Warn("issue verification token on register failed", "userId", user.ID)
 	} else {
@@ -211,19 +190,17 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, meta Reques
 			Action:        "user.registered",
 			AggregateType: "user",
 			AggregateID:   &user.ID,
-			Metadata:      map[string]any{"email": user.Email},
+			Metadata:      map[string]any{"email": user.Email, "status": user.Status},
 			RequestID:     meta.RequestID,
 			IPAddress:     meta.IPAddress,
 			UserAgent:     meta.UserAgent,
 		})
 	}
 
-	return &AuthTokens{
-		AccessToken:  accessToken,
-		RefreshToken: rawRefreshToken,
-		TokenType:    "Bearer",
-		ExpiresIn:    int(s.tokenTTL.Seconds()),
-		User:         user,
+	return &RegisterResult{
+		VerificationRequired: true,
+		Message:              "Account created. Please verify your email address before signing in.",
+		User:                 user,
 	}, nil
 }
 
@@ -244,6 +221,21 @@ func (s *Service) Login(ctx context.Context, input LoginInput, meta RequestMeta)
 
 	if user.Status == "suspended" {
 		return nil, ErrAccountSuspended
+	}
+	if user.Status != "active" || user.VerifiedAt == nil {
+		if s.auditLogger != nil {
+			_ = s.auditLogger.Log(ctx, audit.Entry{
+				UserID:        &user.ID,
+				Action:        "user.login_blocked_unverified",
+				AggregateType: "user",
+				AggregateID:   &user.ID,
+				Metadata:      map[string]any{"email": user.Email},
+				RequestID:     meta.RequestID,
+				IPAddress:     meta.IPAddress,
+				UserAgent:     meta.UserAgent,
+			})
+		}
+		return nil, ErrEmailNotVerified
 	}
 
 	rawRefreshToken, err := security.GenerateRandomToken(32)
@@ -312,6 +304,10 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, meta Request
 
 	if user.Status == "suspended" {
 		return nil, ErrAccountSuspended
+	}
+	if user.Status != "active" || user.VerifiedAt == nil {
+		_ = s.userRepo.RevokeAllUserSessions(ctx, user.ID)
+		return nil, ErrEmailNotVerified
 	}
 
 	newRefreshToken, err := security.GenerateRandomToken(32)
@@ -387,6 +383,14 @@ func (s *Service) VerifyEmail(ctx context.Context, token string, meta RequestMet
 		return ErrTokenInvalid
 	}
 
+	user, err := s.userRepo.GetUserByID(ctx, consumed.UserID)
+	if err != nil {
+		return err
+	}
+	if user.Status == "suspended" {
+		return ErrAccountSuspended
+	}
+
 	if err := s.userRepo.SetEmailVerified(ctx, consumed.UserID); err != nil {
 		return fmt.Errorf("verify user email: %w", err)
 	}
@@ -412,7 +416,27 @@ func (s *Service) ResendVerification(ctx context.Context, userID string, meta Re
 	if err != nil {
 		return err
 	}
-	if user.VerifiedAt != nil {
+	return s.resendVerificationForUser(ctx, user, meta)
+}
+
+// ResendVerificationByEmail dispatches a verification email for an unverified account without exposing account existence.
+func (s *Service) ResendVerificationByEmail(ctx context.Context, email string, meta RequestMeta) error {
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	if normalized == "" {
+		return nil
+	}
+	user, err := s.userRepo.GetUserByEmail(ctx, normalized)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return nil
+		}
+		return err
+	}
+	return s.resendVerificationForUser(ctx, user, meta)
+}
+
+func (s *Service) resendVerificationForUser(ctx context.Context, user *User, meta RequestMeta) error {
+	if user == nil || user.Status == "suspended" || (user.Status == "active" && user.VerifiedAt != nil) {
 		return nil
 	}
 	rawToken, err := s.issueVerificationToken(ctx, user.ID)

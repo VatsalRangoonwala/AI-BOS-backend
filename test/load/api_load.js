@@ -3,6 +3,7 @@ import { check, sleep } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const MAILPIT_URL = (__ENV.MAILPIT_URL || 'http://localhost:8025').replace(/\/+$/, '');
 const MAX_VUS = Number(__ENV.MAX_VUS || 1000);
 const RAMP_UP = __ENV.RAMP_UP || '30s';
 const HOLD_DURATION = __ENV.HOLD_DURATION || '1m';
@@ -26,6 +27,73 @@ export const options = {
   },
 };
 
+function obtainAccessToken(suffix) {
+  if (__ENV.AUTH_TOKEN) {
+    return __ENV.AUTH_TOKEN;
+  }
+
+  let email = __ENV.LOGIN_EMAIL;
+  const password = __ENV.LOGIN_PASSWORD || 'LoadTestPassword!123';
+
+  if (!email) {
+    email = `k6_load_${suffix}@example.com`;
+    const regRes = http.post(
+      `${BASE_URL}/api/v1/auth/register`,
+      JSON.stringify({
+        email,
+        password,
+        fullName: 'K6 Load Owner',
+        businessName: `K6 Load Store ${suffix}`,
+      }),
+      { headers: { 'Content-Type': 'application/json' }, tags: { kind: 'setup' } }
+    );
+    check(regRes, { 'setup register 201': (r) => r.status === 201 });
+
+    let verificationToken = null;
+    for (let attempt = 0; attempt < 20 && !verificationToken; attempt++) {
+      const listRes = http.get(`${MAILPIT_URL}/api/v1/messages?limit=20`, { tags: { kind: 'setup' } });
+      if (listRes.status === 200) {
+        const messages = listRes.json('messages') || [];
+        const matchMsg = messages.find(
+          (m) =>
+            Array.isArray(m.To) &&
+            m.To.some((addr) => addr && String(addr.Address).toLowerCase() === email.toLowerCase())
+        );
+        if (matchMsg && matchMsg.ID) {
+          const detailRes = http.get(`${MAILPIT_URL}/api/v1/message/${matchMsg.ID}`, { tags: { kind: 'setup' } });
+          if (detailRes.status === 200) {
+            const body = `${detailRes.json('Text') || ''} ${detailRes.json('HTML') || ''}`;
+            const tokenMatch = body.match(/verify-email\?token=([A-Za-z0-9._-]+)/);
+            if (tokenMatch && tokenMatch[1]) {
+              verificationToken = tokenMatch[1];
+              break;
+            }
+          }
+        }
+      }
+      sleep(0.25);
+    }
+    check(verificationToken, { 'setup mailpit verification token found': (t) => Boolean(t) });
+    if (!verificationToken) {
+      throw new Error(`Could not find verification token in Mailpit (${MAILPIT_URL}) for ${email}; pass LOGIN_EMAIL/LOGIN_PASSWORD or AUTH_TOKEN.`);
+    }
+
+    const verifyRes = http.get(
+      `${BASE_URL}/api/v1/auth/verify-email?token=${encodeURIComponent(verificationToken)}`,
+      { tags: { kind: 'setup' } }
+    );
+    check(verifyRes, { 'setup verify-email 200': (r) => r.status === 200 });
+  }
+
+  const loginRes = http.post(
+    `${BASE_URL}/api/v1/auth/login`,
+    JSON.stringify({ email, password }),
+    { headers: { 'Content-Type': 'application/json' }, tags: { kind: 'setup' } }
+  );
+  check(loginRes, { 'setup login 200': (r) => r.status === 200 });
+  return loginRes.json('data.accessToken');
+}
+
 export function setup() {
   if (__ENV.AUTH_TOKEN && __ENV.BUSINESS_ID && __ENV.CUSTOMER_ID && __ENV.PRODUCT_ID) {
     return {
@@ -37,19 +105,7 @@ export function setup() {
   }
 
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
-  const email = `k6_load_${suffix}@example.com`;
-  const regRes = http.post(
-    `${BASE_URL}/api/v1/auth/register`,
-    JSON.stringify({
-      email,
-      password: 'LoadTestPassword!123',
-      fullName: 'K6 Load Owner',
-      businessName: `K6 Load Store ${suffix}`,
-    }),
-    { headers: { 'Content-Type': 'application/json' }, tags: { kind: 'setup' } }
-  );
-  check(regRes, { 'setup register 201': (r) => r.status === 201 });
-  const token = regRes.json('data.accessToken');
+  const token = obtainAccessToken(suffix);
 
   const authHeaders = {
     'Content-Type': 'application/json',

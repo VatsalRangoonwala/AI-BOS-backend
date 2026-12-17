@@ -25,6 +25,9 @@ docker run --rm --network host -i grafana/k6 run \
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BASE_URL` | `http://localhost:8080` | Target API base URL |
+| `MAILPIT_URL` | `http://localhost:8025` | Local Mailpit HTTP API URL used by setup to read verification tokens when registering a fresh user |
+| `LOGIN_EMAIL` / `LOGIN_PASSWORD` | _unset_ | Pre-verified user credentials for `POST /api/v1/auth/login` when testing without Mailpit (e.g., staging) |
+| `AUTH_TOKEN` | _unset_ | Pre-issued access token (skip register/verify/login during setup) |
 | `MAX_VUS` | `1000` | Peak concurrent virtual users |
 | `RAMP_UP` / `HOLD_DURATION` / `RAMP_DOWN` | `30s` / `1m` / `15s` | Stage durations |
 | `CREATE_INVOICES` | `false` | Set `true` when using a Pro/Premium workspace (`AUTH_TOKEN`, `BUSINESS_ID`, `CUSTOMER_ID`, `PRODUCT_ID`) to avoid the Free plan's 25-invoice limit |

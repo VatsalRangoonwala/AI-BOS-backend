@@ -2,10 +2,13 @@ package identity
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -49,13 +52,18 @@ func (h *Handler) Routes(jwtSecret []byte) chi.Router {
 	r.Post("/forgot-password", h.ForgotPassword)
 	r.Post("/reset-password", h.ResetPassword)
 
+	r.Group(func(optionalAuth chi.Router) {
+		optionalAuth.Use(httpserver.Authenticate(jwtSecret))
+		optionalAuth.Use(httpserver.RequireCSRFForCookies)
+		optionalAuth.Post("/resend-verification", h.ResendVerification)
+	})
+
 	r.Group(func(protected chi.Router) {
 		protected.Use(httpserver.Authenticate(jwtSecret))
 		protected.Use(httpserver.RequireAuth)
 		protected.Use(httpserver.RequireCSRFForCookies)
 		protected.Post("/logout", h.Logout)
 		protected.Post("/change-password", h.ChangePassword)
-		protected.Post("/resend-verification", h.ResendVerification)
 	})
 
 	return r
@@ -124,7 +132,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		RequestID: httpserver.RequestIDFromContext(r.Context()),
 	}
 
-	tokens, err := h.identityService.Register(r.Context(), RegisterInput(req), meta)
+	result, err := h.identityService.Register(r.Context(), RegisterInput(req), meta)
 	if err != nil {
 		if errors.Is(err, ErrUserAlreadyExists) {
 			httpserver.RespondError(w, r, http.StatusConflict, "user_already_exists", "An account with this email already exists", nil, nil)
@@ -138,8 +146,8 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setSessionCookies(w, tokens)
-	httpserver.RespondJSON(w, r, http.StatusCreated, tokens)
+	h.clearSessionCookies(w)
+	httpserver.RespondJSON(w, r, http.StatusCreated, result)
 }
 
 type loginPayload struct {
@@ -178,6 +186,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, ErrAccountSuspended) {
 			httpserver.RespondError(w, r, http.StatusForbidden, "account_suspended", "Account has been suspended", nil, nil)
+			return
+		}
+		if errors.Is(err, ErrEmailNotVerified) {
+			httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before signing in", nil, nil)
 			return
 		}
 		httpserver.RespondError(w, r, http.StatusBadRequest, "login_failed", err.Error(), nil, nil)
@@ -220,6 +232,11 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	tokens, err := h.identityService.Refresh(r.Context(), refreshToken, meta)
 	if err != nil {
+		if errors.Is(err, ErrEmailNotVerified) {
+			h.clearSessionCookies(w)
+			httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before refreshing your session", nil, nil)
+			return
+		}
 		httpserver.RespondError(w, r, http.StatusUnauthorized, "invalid_refresh_token", "Refresh session is invalid or expired", nil, nil)
 		return
 	}
@@ -282,14 +299,13 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "Email verified successfully"})
 }
 
+type resendVerificationPayload struct {
+	Email string `json:"email"`
+}
+
 func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
-	user, ok := authctx.UserFromContext(r.Context())
-	if !ok {
-		httpserver.RespondError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required", nil, nil)
-		return
-	}
 	if h.rateLimiter != nil {
-		allowed, _ := h.rateLimiter.Allow(r.Context(), "resend-verification:"+user.ID, 5, time.Minute)
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "resend-verification:ip:"+clientIP(r), 5, time.Minute)
 		if !allowed {
 			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many verification email requests. Please try again later.", nil, nil)
 			return
@@ -301,16 +317,51 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		UserAgent: r.UserAgent(),
 		RequestID: httpserver.RequestIDFromContext(r.Context()),
 	}
-	if err := h.identityService.ResendVerification(r.Context(), user.ID, meta); err != nil {
-		if errors.Is(err, ErrUserNotFound) {
-			httpserver.RespondError(w, r, http.StatusNotFound, "user_not_found", "User record not found", nil, nil)
+
+	if user, ok := authctx.UserFromContext(r.Context()); ok {
+		if h.rateLimiter != nil {
+			allowed, _ := h.rateLimiter.Allow(r.Context(), "resend-verification:"+user.ID, 5, time.Minute)
+			if !allowed {
+				httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many verification email requests. Please try again later.", nil, nil)
+				return
+			}
+		}
+		if err := h.identityService.ResendVerification(r.Context(), user.ID, meta); err != nil {
+			if errors.Is(err, ErrUserNotFound) {
+				httpserver.RespondError(w, r, http.StatusNotFound, "user_not_found", "User record not found", nil, nil)
+				return
+			}
+			httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to resend verification email", nil, nil)
 			return
 		}
+		httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "If your email is not yet verified, a verification link has been sent"})
+		return
+	}
+
+	var req resendVerificationPayload
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "A valid email address is required", nil, nil)
+		return
+	}
+	normalized := strings.ToLower(strings.TrimSpace(req.Email))
+	if parsed, err := mail.ParseAddress(normalized); err != nil || !strings.EqualFold(parsed.Address, normalized) {
+		httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_input", "A valid email address is required", nil, nil)
+		return
+	}
+	if h.rateLimiter != nil {
+		sum := sha256.Sum256([]byte(normalized))
+		allowed, _ := h.rateLimiter.Allow(r.Context(), "resend-verification:email:"+hex.EncodeToString(sum[:16]), 3, 5*time.Minute)
+		if !allowed {
+			httpserver.RespondError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many verification email requests. Please try again later.", nil, nil)
+			return
+		}
+	}
+	if err := h.identityService.ResendVerificationByEmail(r.Context(), normalized, meta); err != nil {
 		httpserver.RespondError(w, r, http.StatusInternalServerError, "database_error", "Failed to resend verification email", nil, nil)
 		return
 	}
 
-	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "If your email is not yet verified, a verification link has been sent"})
+	httpserver.RespondJSON(w, r, http.StatusOK, map[string]string{"message": "If your email is registered and not yet verified, a verification link has been sent"})
 }
 
 type forgotPasswordPayload struct {
@@ -513,6 +564,8 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 			httpserver.RespondError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil, nil)
 		case errors.Is(err, businesses.ErrInvitationNotFound):
 			httpserver.RespondError(w, r, http.StatusNotFound, "invitation_not_found", "Invitation not found", nil, nil)
+		case errors.Is(err, businesses.ErrEmailNotVerified):
+			httpserver.RespondError(w, r, http.StatusForbidden, "email_not_verified", "Please verify your email address before accepting business invitations", nil, nil)
 		case errors.Is(err, businesses.ErrBusinessSuspended):
 			httpserver.RespondError(w, r, http.StatusForbidden, "business_suspended", "Business is suspended", nil, nil)
 		case errors.Is(err, businesses.ErrInvitationNotPending):

@@ -32,6 +32,13 @@ services:
       retries: 10
     restart: unless-stopped
 
+  mailpit:
+    image: axllent/mailpit:v1.24.2
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    restart: unless-stopped
+
   api:
     build:
       context: .
@@ -77,9 +84,13 @@ services:
       RAZORPAY_PRO_PLAN_ID: ${RAZORPAY_PRO_PLAN_ID:-}
       RAZORPAY_PREMIUM_PLAN_ID: ${RAZORPAY_PREMIUM_PLAN_ID:-}
       NOTIFICATION_HTTP_TIMEOUT: ${NOTIFICATION_HTTP_TIMEOUT:-10s}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-auto}
       EMAIL_FROM: ${EMAIL_FROM:-AI-BOS <noreply@aibos.local>}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_BASE_URL: ${RESEND_BASE_URL:-https://api.resend.com}
+      SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_BASE_URL: ${WHATSAPP_BASE_URL:-https://graph.facebook.com/v21.0}
@@ -137,9 +148,13 @@ services:
       RAZORPAY_PRO_PLAN_ID: ${RAZORPAY_PRO_PLAN_ID:-}
       RAZORPAY_PREMIUM_PLAN_ID: ${RAZORPAY_PREMIUM_PLAN_ID:-}
       NOTIFICATION_HTTP_TIMEOUT: ${NOTIFICATION_HTTP_TIMEOUT:-10s}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-auto}
       EMAIL_FROM: ${EMAIL_FROM:-AI-BOS <noreply@aibos.local>}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_BASE_URL: ${RESEND_BASE_URL:-https://api.resend.com}
+      SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_BASE_URL: ${WHATSAPP_BASE_URL:-https://graph.facebook.com/v21.0}

@@ -59,17 +59,7 @@ func TestPaymentsAllocationsLedgerAndReminders(t *testing.T) {
 	aliceEmail := fmt.Sprintf("alice_pay_%s@example.com", suffix)
 	bobEmail := fmt.Sprintf("bob_pay_%s@example.com", suffix)
 
-	aliceReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        aliceEmail,
-		"password":     "PasswordAlice123!",
-		"fullName":     "Alice Owner",
-		"businessName": "Alice Retail",
-	})
-	if aliceReg.Code != http.StatusCreated {
-		t.Fatalf("alice register = %d: %s", aliceReg.Code, aliceReg.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	_ = json.Unmarshal(aliceReg.Body.Bytes(), &aliceAuth)
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, aliceEmail, "PasswordAlice123!", "Alice Owner", "Alice Retail")
 	aliceToken := aliceAuth.Data.AccessToken
 
 	aliceMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
@@ -77,17 +67,7 @@ func TestPaymentsAllocationsLedgerAndReminders(t *testing.T) {
 	_ = json.Unmarshal(aliceMe.Body.Bytes(), &aliceMeResp)
 	aliceBizID := aliceMeResp.Data.Memberships[0].BusinessID
 
-	bobReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        bobEmail,
-		"password":     "PasswordBob123!",
-		"fullName":     "Bob Owner",
-		"businessName": "Bob Retail",
-	})
-	if bobReg.Code != http.StatusCreated {
-		t.Fatalf("bob register = %d: %s", bobReg.Code, bobReg.Body.String())
-	}
-	var bobAuth authResponseEnvelope
-	_ = json.Unmarshal(bobReg.Body.Bytes(), &bobAuth)
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "PasswordBob123!", "Bob Owner", "Bob Retail")
 	bobToken := bobAuth.Data.AccessToken
 
 	bobMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobToken, nil)

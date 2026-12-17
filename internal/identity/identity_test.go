@@ -346,7 +346,7 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 
 	jwtSecret := []byte("identity-service-test-secret-32-bytes!!")
 
-	t.Run("Register provisions business, sends verification email, and VerifyEmail activates VerifiedAt", func(t *testing.T) {
+	t.Run("Register provisions business as unverified, blocks Login until VerifyEmail, and supports ResendVerificationByEmail", func(t *testing.T) {
 		t.Parallel()
 		store := newFakeUserStore()
 		bizProv := &fakeBizProvisioner{}
@@ -367,7 +367,7 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
 		}
 
-		tokens, err := svc.Register(context.Background(), identity.RegisterInput{
+		reg, err := svc.Register(context.Background(), identity.RegisterInput{
 			Email:        "  Alice@Example.com ",
 			Password:     "StrongPass!123",
 			FullName:     "Alice Baker",
@@ -376,8 +376,8 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Register error: %v", err)
 		}
-		if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.User.Email != "alice@example.com" {
-			t.Fatalf("unexpected tokens: %+v", tokens)
+		if !reg.VerificationRequired || reg.User == nil || reg.User.Email != "alice@example.com" || reg.User.Status != "unverified" || reg.User.VerifiedAt != nil {
+			t.Fatalf("unexpected register result: %+v", reg)
 		}
 		if len(bizProv.businesses) != 1 || bizProv.businesses[0].Name != "Alice Bakery" {
 			t.Fatalf("unexpected provisioned businesses: %+v", bizProv.businesses)
@@ -386,7 +386,26 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			t.Fatalf("expected verification email, got %+v", mailer.emails)
 		}
 
-		verifyToken := mailer.emails[0].token
+		// Login must be blocked while unverified (correct password) and return ErrInvalidCredentials on wrong password
+		if _, err := svc.Login(context.Background(), identity.LoginInput{Email: "alice@example.com", Password: "WrongPassword!"}, identity.RequestMeta{}); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("expected ErrInvalidCredentials before verification check, got %v", err)
+		}
+		if _, err := svc.Login(context.Background(), identity.LoginInput{Email: "alice@example.com", Password: "StrongPass!123"}, identity.RequestMeta{}); !errors.Is(err, identity.ErrEmailNotVerified) {
+			t.Fatalf("expected ErrEmailNotVerified before VerifyEmail, got %v", err)
+		}
+
+		// Unauthenticated resend by email issues fresh token and ignores unknown emails
+		if err := svc.ResendVerificationByEmail(context.Background(), "nobody@example.com", identity.RequestMeta{}); err != nil {
+			t.Fatalf("ResendVerificationByEmail unknown email error: %v", err)
+		}
+		if err := svc.ResendVerificationByEmail(context.Background(), "ALICE@example.com", identity.RequestMeta{}); err != nil {
+			t.Fatalf("ResendVerificationByEmail error: %v", err)
+		}
+		if len(mailer.emails) != 2 {
+			t.Fatalf("expected 2 verification emails after resend, got %d", len(mailer.emails))
+		}
+
+		verifyToken := mailer.emails[1].token
 		if err := svc.VerifyEmail(context.Background(), verifyToken, identity.RequestMeta{}); err != nil {
 			t.Fatalf("VerifyEmail error: %v", err)
 		}
@@ -395,19 +414,25 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			t.Fatalf("expected ErrTokenInvalid on token reuse, got %v", err)
 		}
 
-		updatedUser, _ := svc.GetCurrentUser(context.Background(), tokens.User.ID)
-		if updatedUser.VerifiedAt == nil {
-			t.Fatal("expected VerifiedAt to be populated after VerifyEmail")
+		updatedUser, _ := svc.GetCurrentUser(context.Background(), reg.User.ID)
+		if updatedUser.VerifiedAt == nil || updatedUser.Status != "active" {
+			t.Fatalf("expected VerifiedAt populated and active status after VerifyEmail, got status=%q verifiedAt=%v", updatedUser.Status, updatedUser.VerifiedAt)
 		}
 		if ok, verifyErr := security.VerifyPassword("StrongPass!123", updatedUser.PasswordHash); verifyErr != nil || !ok {
 			t.Fatalf("stored PasswordHash failed Argon2id verification: ok=%v err=%v", ok, verifyErr)
 		}
 
+		// Login succeeds after verification
+		tokens, err := svc.Login(context.Background(), identity.LoginInput{Email: "alice@example.com", Password: "StrongPass!123"}, identity.RequestMeta{})
+		if err != nil || tokens.AccessToken == "" || tokens.RefreshToken == "" {
+			t.Fatalf("Login after verification failed: tokens=%+v err=%v", tokens, err)
+		}
+
 		// ResendVerification is a no-op once verified
-		if err := svc.ResendVerification(context.Background(), tokens.User.ID, identity.RequestMeta{}); err != nil {
+		if err := svc.ResendVerification(context.Background(), reg.User.ID, identity.RequestMeta{}); err != nil {
 			t.Fatalf("ResendVerification error: %v", err)
 		}
-		if len(mailer.emails) != 1 {
+		if len(mailer.emails) != 2 {
 			t.Fatalf("expected no extra verification email when already verified, got %d", len(mailer.emails))
 		}
 	})
@@ -422,7 +447,7 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 
-		tokens, err := svc.Register(context.Background(), identity.RegisterInput{
+		reg, err := svc.Register(context.Background(), identity.RegisterInput{
 			Email:    "bob@example.com",
 			Password: "StrongPass!123",
 			FullName: "Bob",
@@ -435,7 +460,7 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 		mailer.err = nil
 		mailer.mu.Unlock()
 
-		if err := svc.ResendVerification(context.Background(), tokens.User.ID, identity.RequestMeta{}); err != nil {
+		if err := svc.ResendVerification(context.Background(), reg.User.ID, identity.RequestMeta{}); err != nil {
 			t.Fatalf("ResendVerification error: %v", err)
 		}
 		if len(mailer.emails) != 1 || mailer.emails[0].kind != "verification" {
@@ -456,13 +481,22 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 
-		reg, err := svc.Register(context.Background(), identity.RegisterInput{
+		if _, err := svc.Register(context.Background(), identity.RegisterInput{
 			Email:    "carol@example.com",
 			Password: "InitialPassword!1",
 			FullName: "Carol",
+		}, identity.RequestMeta{}); err != nil {
+			t.Fatalf("Register error: %v", err)
+		}
+		if err := svc.VerifyEmail(context.Background(), mailer.emails[0].token, identity.RequestMeta{}); err != nil {
+			t.Fatalf("VerifyEmail error: %v", err)
+		}
+		loginTokens, err := svc.Login(context.Background(), identity.LoginInput{
+			Email:    "carol@example.com",
+			Password: "InitialPassword!1",
 		}, identity.RequestMeta{})
 		if err != nil {
-			t.Fatalf("Register error: %v", err)
+			t.Fatalf("Login error: %v", err)
 		}
 
 		// Unknown email returns empty token without error and sends no email
@@ -486,7 +520,7 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 			t.Fatalf("ResetPassword error: %v", err)
 		}
 		// Existing refresh session must be revoked
-		if _, err := svc.Refresh(context.Background(), reg.RefreshToken, identity.RequestMeta{}); !errors.Is(err, identity.ErrSessionNotFound) {
+		if _, err := svc.Refresh(context.Background(), loginTokens.RefreshToken, identity.RequestMeta{}); !errors.Is(err, identity.ErrSessionNotFound) {
 			t.Fatalf("expected ErrSessionNotFound after password reset, got %v", err)
 		}
 		// New password works for login
@@ -498,8 +532,12 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 	t.Run("ChangePassword preserves current session and revokes others", func(t *testing.T) {
 		t.Parallel()
 		store := newFakeUserStore()
-		svc := identity.NewService(store, nil, nil, jwtSecret, 15*time.Minute, 24*time.Hour)
-		s1, err := svc.Register(context.Background(), identity.RegisterInput{
+		mailer := &recordingAuthEmailSender{}
+		svc := identity.NewService(store, nil, nil, jwtSecret, 15*time.Minute, 24*time.Hour, identity.ServiceOptions{
+			EmailSender: mailer,
+			FrontendURL: "https://app.aibos.test",
+		})
+		reg, err := svc.Register(context.Background(), identity.RegisterInput{
 			Email:    "dave@example.com",
 			Password: "InitialPassword!1",
 			FullName: "Dave",
@@ -507,15 +545,25 @@ func TestIdentityServiceLifecycleAndEmails(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Register error: %v", err)
 		}
+		if err := svc.VerifyEmail(context.Background(), mailer.emails[0].token, identity.RequestMeta{}); err != nil {
+			t.Fatalf("VerifyEmail error: %v", err)
+		}
+		s1, err := svc.Login(context.Background(), identity.LoginInput{
+			Email:    "dave@example.com",
+			Password: "InitialPassword!1",
+		}, identity.RequestMeta{})
+		if err != nil {
+			t.Fatalf("Login 1 error: %v", err)
+		}
 		s2, err := svc.Login(context.Background(), identity.LoginInput{
 			Email:    "dave@example.com",
 			Password: "InitialPassword!1",
 		}, identity.RequestMeta{})
 		if err != nil {
-			t.Fatalf("Login error: %v", err)
+			t.Fatalf("Login 2 error: %v", err)
 		}
 
-		if err := svc.ChangePassword(context.Background(), s1.User.ID, "InitialPassword!1", "UpdatedPassword!2", s2.RefreshToken, identity.RequestMeta{}); err != nil {
+		if err := svc.ChangePassword(context.Background(), reg.User.ID, "InitialPassword!1", "UpdatedPassword!2", s2.RefreshToken, identity.RequestMeta{}); err != nil {
 			t.Fatalf("ChangePassword error: %v", err)
 		}
 		if _, err := svc.Refresh(context.Background(), s1.RefreshToken, identity.RequestMeta{}); !errors.Is(err, identity.ErrSessionNotFound) {
@@ -588,6 +636,38 @@ func TestAsyncAuthMailer(t *testing.T) {
 		}
 		mailer.Close()
 	})
+
+	t.Run("Logs permanent provider errors with status and reason without leaking tokens", func(t *testing.T) {
+		t.Parallel()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		sender := &stubNotificationEmailSender{
+			failFunc: func(_ int) error {
+				return &notifications.ProviderError{
+					Provider:  "resend",
+					Status:    403,
+					Message:   "HTTP 403 (validation_error): domain not verified",
+					Permanent: true,
+				}
+			},
+		}
+		mailer := identity.NewAsyncAuthMailer(sender, logger, 4)
+		ctx, cancel := context.WithCancel(context.Background())
+		mailer.Start(ctx)
+		if err := mailer.SendVerificationEmail(context.Background(), "alice@example.com", "Alice", "https://app.example.com/verify-email?token=top-secret-tok"); err != nil {
+			t.Fatalf("enqueue error: %v", err)
+		}
+		mailer.Close()
+		cancel()
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, "validation_error") || !strings.Contains(logs, `"status":403`) {
+			t.Fatalf("expected permanent provider error status and message in logs, got %s", logs)
+		}
+		if strings.Contains(logs, "top-secret-tok") {
+			t.Fatal("raw token leaked to logs")
+		}
+	})
 }
 
 func TestIdentityHandlerCookiesAndCSRF(t *testing.T) {
@@ -630,7 +710,7 @@ func TestIdentityHandlerCookiesAndCSRF(t *testing.T) {
 		t.Fatalf("unexpected csrf cookie/header: cookie=%+v header=%q", csrfCookie, csrfHeader)
 	}
 
-	// 2. Register sets access, refresh, and csrf cookies
+	// 2. Register creates an unverified account without setting session cookies
 	regBody, _ := json.Marshal(map[string]string{
 		"email":    "eve@example.com",
 		"password": "StrongPassword!1",
@@ -642,13 +722,59 @@ func TestIdentityHandlerCookiesAndCSRF(t *testing.T) {
 	if regRec.Code != http.StatusCreated {
 		t.Fatalf("POST /register status = %d, want 201; body=%s", regRec.Code, regRec.Body.String())
 	}
-	cookies := regRec.Result().Cookies()
+	for _, c := range regRec.Result().Cookies() {
+		if (c.Name == httpserver.AccessCookieName || c.Name == httpserver.RefreshCookieName) && c.Value != "" {
+			t.Fatalf("expected no active session cookies on unverified register, got %+v", c)
+		}
+	}
+
+	// 2b. Login before verification returns 403 email_not_verified
+	loginPayloadBytes, _ := json.Marshal(map[string]string{
+		"email":    "eve@example.com",
+		"password": "StrongPassword!1",
+	})
+	unverifiedLoginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginPayloadBytes))
+	unverifiedLoginRec := httptest.NewRecorder()
+	r.ServeHTTP(unverifiedLoginRec, unverifiedLoginReq)
+	if unverifiedLoginRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /login before verify status = %d, want 403; body=%s", unverifiedLoginRec.Code, unverifiedLoginRec.Body.String())
+	}
+	if !strings.Contains(unverifiedLoginRec.Body.String(), "email_not_verified") {
+		t.Fatalf("expected email_not_verified error code, got %s", unverifiedLoginRec.Body.String())
+	}
+
+	// 2c. Unauthenticated POST /auth/resend-verification works with email payload
+	unauthResendReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/resend-verification", strings.NewReader(`{"email":"eve@example.com"}`))
+	unauthResendRec := httptest.NewRecorder()
+	r.ServeHTTP(unauthResendRec, unauthResendReq)
+	if unauthResendRec.Code != http.StatusOK {
+		t.Fatalf("unauth resend-verification status = %d, want 200; body=%s", unauthResendRec.Code, unauthResendRec.Body.String())
+	}
+
+	// 2d. Verify email, then login to receive access, refresh, and csrf cookies
+	mailer.mu.Lock()
+	verifyToken := mailer.emails[len(mailer.emails)-1].token
+	mailer.mu.Unlock()
+	verifyBody, _ := json.Marshal(map[string]string{"token": verifyToken})
+	verifyRec := httptest.NewRecorder()
+	r.ServeHTTP(verifyRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-email", bytes.NewReader(verifyBody)))
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("POST /verify-email status = %d, want 200; body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginPayloadBytes))
+	loginRec := httptest.NewRecorder()
+	r.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("POST /login after verify status = %d, want 200; body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
 	cookieMap := make(map[string]*http.Cookie)
 	for _, c := range cookies {
 		cookieMap[c.Name] = c
 	}
 	if cookieMap[httpserver.AccessCookieName] == nil || cookieMap[httpserver.RefreshCookieName] == nil || cookieMap[httpserver.CSRFCookieName] == nil {
-		t.Fatalf("expected access, refresh, and csrf cookies on register; got %+v", cookieMap)
+		t.Fatalf("expected access, refresh, and csrf cookies on login; got %+v", cookieMap)
 	}
 
 	// 3. Cookie-only PATCH /me fails without X-CSRF-Token and succeeds with X-CSRF-Token
@@ -752,6 +878,9 @@ type fakeBizInviteStore struct {
 	acceptInvFn func(ctx context.Context, userID, invitationID string, idempotencyKey *string, meta businesses.RequestMeta) (*businesses.MemberDetail, error)
 }
 
+func (f *fakeBizInviteStore) CheckUserEmailVerified(context.Context, string) error {
+	return nil
+}
 func (f *fakeBizInviteStore) CreateBusinessWithMember(context.Context, *businesses.Business, string) error {
 	return nil
 }

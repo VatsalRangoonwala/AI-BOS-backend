@@ -363,6 +363,58 @@ func TestLoadFromValidatesWorkerCleanupAndObservabilitySettings(t *testing.T) {
 	}
 }
 
+func TestLoadFromValidatesEmailProviderAndProductionDomain(t *testing.T) {
+	t.Parallel()
+
+	smtpCfg, err := LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":        "local",
+		"EMAIL_PROVIDER": "smtp",
+		"SMTP_ADDR":      "localhost:1025",
+		"EMAIL_FROM":     "AI-BOS <noreply@aibos.local>",
+	}))
+	if err != nil {
+		t.Fatalf("LoadFrom() local smtp error = %v", err)
+	}
+	if smtpCfg.Notification.EmailProvider != "smtp" || smtpCfg.Notification.SMTPAddr != "localhost:1025" {
+		t.Fatalf("unexpected smtp config: %+v", smtpCfg.Notification)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":        "local",
+		"EMAIL_PROVIDER": "smtp",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "SMTP_ADDR is required") {
+		t.Fatalf("expected SMTP_ADDR required error, got %v", err)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":          "production",
+		"DATABASE_URL":     "postgres://u:p@db:5432/aibos?sslmode=require",
+		"REDIS_URL":        "rediss://:p@redis:6379/0",
+		"JWT_SECRET":       "prod-secret-key-at-least-32-characters",
+		"FRONTEND_ORIGINS": "https://app.example.com",
+		"RESEND_API_KEY":   "re_prod_secret",
+		"EMAIL_FROM":       "AI-BOS <onboarding@resend.dev>",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "EMAIL_FROM must use a verified non-sandbox domain in production") {
+		t.Fatalf("expected production sandbox EMAIL_FROM rejection, got %v", err)
+	}
+
+	_, err = LoadFrom(mapLookup(map[string]string{
+		"APP_ENV":          "production",
+		"DATABASE_URL":     "postgres://u:p@db:5432/aibos?sslmode=require",
+		"REDIS_URL":        "rediss://:p@redis:6379/0",
+		"JWT_SECRET":       "prod-secret-key-at-least-32-characters",
+		"FRONTEND_ORIGINS": "https://app.example.com",
+		"EMAIL_PROVIDER":   "smtp",
+		"SMTP_ADDR":        "mailpit:1025",
+		"EMAIL_FROM":       "AI-BOS <noreply@yourstore.in>",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "SMTP email transport is not permitted in production") {
+		t.Fatalf("expected production SMTP rejection, got %v", err)
+	}
+}
+
 func mapLookup(values map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]

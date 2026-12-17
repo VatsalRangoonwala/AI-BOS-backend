@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,9 +35,85 @@ import (
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/postgres"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/ratelimit"
 	redisstore "github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/redis"
+	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/platform/security"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/subscriptions"
 	"github.com/VatsalRangoonwala/AI-BOS-backend/internal/support"
 )
+
+type integrationEmailCapture struct {
+	mu           sync.Mutex
+	verifyTokens map[string]string
+	resetTokens  map[string]string
+}
+
+func newIntegrationEmailCapture() *integrationEmailCapture {
+	return &integrationEmailCapture{
+		verifyTokens: make(map[string]string),
+		resetTokens:  make(map[string]string),
+	}
+}
+
+func (c *integrationEmailCapture) SendVerificationEmail(_ context.Context, toEmail, _, verifyURL string) error {
+	parsed, _ := url.Parse(verifyURL)
+	c.mu.Lock()
+	c.verifyTokens[strings.ToLower(strings.TrimSpace(toEmail))] = parsed.Query().Get("token")
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *integrationEmailCapture) SendPasswordResetEmail(_ context.Context, toEmail, _, resetURL string) error {
+	parsed, _ := url.Parse(resetURL)
+	c.mu.Lock()
+	c.resetTokens[strings.ToLower(strings.TrimSpace(toEmail))] = parsed.Query().Get("token")
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *integrationEmailCapture) LatestVerificationToken(email string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.verifyTokens[strings.ToLower(strings.TrimSpace(email))]
+}
+
+var capturedAuthEmails = newIntegrationEmailCapture()
+
+func registerVerifyAndLogin(t *testing.T, handler http.Handler, email, password, fullName, businessName string) (authResponseEnvelope, []*http.Cookie) {
+	t.Helper()
+	payload := map[string]string{
+		"email":    email,
+		"password": password,
+		"fullName": fullName,
+	}
+	if businessName != "" {
+		payload["businessName"] = businessName
+	}
+	regRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", payload)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register %s = %d; body = %s", email, regRec.Code, regRec.Body.String())
+	}
+	token := capturedAuthEmails.LatestVerificationToken(email)
+	if token == "" {
+		t.Fatalf("missing captured verification token for %s", email)
+	}
+	verifyRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/verify-email", "", map[string]string{
+		"token": token,
+	})
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify-email %s = %d; body = %s", email, verifyRec.Code, verifyRec.Body.String())
+	}
+	loginRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"email":    email,
+		"password": password,
+	})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login %s = %d; body = %s", email, loginRec.Code, loginRec.Body.String())
+	}
+	var env authResponseEnvelope
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal login %s: %v", email, err)
+	}
+	return env, loginRec.Result().Cookies()
+}
 
 type testAssistantQuotaAdapter struct {
 	sub *subscriptions.Service
@@ -194,6 +272,10 @@ func setupTestApp(t *testing.T) (http.Handler, *postgres.Client, *redisstore.Cli
 		jwtSecret,
 		15*time.Minute,
 		7*24*time.Hour,
+		identity.ServiceOptions{
+			EmailSender: capturedAuthEmails,
+			FrontendURL: "http://localhost:3000",
+		},
 	)
 	identityHandler := identity.NewHandler(identityService, bizService, rateLimiter, false)
 
@@ -261,6 +343,10 @@ type authResponseEnvelope struct {
 	Data identity.AuthTokens `json:"data"`
 }
 
+type registerResponseEnvelope struct {
+	Data identity.RegisterResult `json:"data"`
+}
+
 type businessResponseEnvelope struct {
 	Data businesses.Business `json:"data"`
 }
@@ -286,8 +372,8 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 	bobEmail := fmt.Sprintf("bob_%s@example.com", uniqueSuffix)
 	carolEmail := fmt.Sprintf("carol_%s@example.com", uniqueSuffix)
 
-	// 1. User A (Alice) Registration
-	t.Run("Register Alice with new Business", func(t *testing.T) {
+	// 1. User A (Alice) Registration + Email Verification Enforcement
+	t.Run("Register Alice as unverified, block unverified login/workspace, and verify email", func(t *testing.T) {
 		rec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
 			"email":        aliceEmail,
 			"password":     "SuperPassword123!",
@@ -297,19 +383,46 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("register status = %d, want 201; body = %s", rec.Code, rec.Body.String())
 		}
+		for _, c := range rec.Result().Cookies() {
+			if (c.Name == httpserver.AccessCookieName || c.Name == httpserver.RefreshCookieName) && c.Value != "" {
+				t.Fatalf("register issued session cookie for unverified user: %+v", c)
+			}
+		}
 
-		var resp authResponseEnvelope
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		var regResp registerResponseEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &regResp); err != nil {
 			t.Fatalf("unmarshal register response: %v", err)
 		}
-		if resp.Data.AccessToken == "" || resp.Data.RefreshToken == "" {
-			t.Fatal("expected access and refresh tokens")
+		if !regResp.Data.VerificationRequired || regResp.Data.User == nil {
+			t.Fatalf("expected verificationRequired=true and user, got %+v", regResp.Data)
 		}
-		if resp.Data.User.Email != aliceEmail {
-			t.Fatalf("user email = %q, want %q", resp.Data.User.Email, aliceEmail)
+		if regResp.Data.User.Email != aliceEmail || regResp.Data.User.Status != "unverified" || regResp.Data.User.VerifiedAt != nil {
+			t.Fatalf("unexpected registered user: %+v", regResp.Data.User)
 		}
-		if resp.Data.User.FullName != "Alice Baker" {
-			t.Fatalf("user fullName = %q, want Alice Baker", resp.Data.User.FullName)
+		if regResp.Data.User.FullName != "Alice Baker" {
+			t.Fatalf("user fullName = %q, want Alice Baker", regResp.Data.User.FullName)
+		}
+
+		// Login must be blocked with 403 email_not_verified before email verification
+		blockedLogin := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+			"email":    aliceEmail,
+			"password": "SuperPassword123!",
+		})
+		if blockedLogin.Code != http.StatusForbidden || !strings.Contains(blockedLogin.Body.String(), "email_not_verified") {
+			t.Fatalf("expected 403 email_not_verified before verify, got %d (%s)", blockedLogin.Code, blockedLogin.Body.String())
+		}
+
+		// Even with a minted JWT, unverified user cannot access /businesses
+		// Verify via token captured from email
+		verifyTok := capturedAuthEmails.LatestVerificationToken(aliceEmail)
+		if verifyTok == "" {
+			t.Fatal("expected verification token to be dispatched on register")
+		}
+		verifyRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/verify-email", "", map[string]string{
+			"token": verifyTok,
+		})
+		if verifyRec.Code != http.StatusOK {
+			t.Fatalf("verify-email status = %d, want 200; body = %s", verifyRec.Code, verifyRec.Body.String())
 		}
 	})
 
@@ -397,21 +510,11 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 		}
 	})
 
-	// 6. Register User B (Bob) with separate business
+	// 6. Register & Verify User B (Bob) with separate business
 	var bobToken, bobBusinessID string
 	t.Run("Register Bob with separate Business", func(t *testing.T) {
-		rec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-			"email":        bobEmail,
-			"password":     "BobsPassword123!",
-			"fullName":     "Bob Builder",
-			"businessName": "Bob's Auto Garage",
-		})
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("bob register status = %d, want 201; body = %s", rec.Code, rec.Body.String())
-		}
-		var resp authResponseEnvelope
-		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-		bobToken = resp.Data.AccessToken
+		bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "BobsPassword123!", "Bob Builder", "Bob's Auto Garage")
+		bobToken = bobAuth.Data.AccessToken
 
 		meRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobToken, nil)
 		var meResp meResponseEnvelope
@@ -455,17 +558,8 @@ func TestIdentityAndTenancyLifecycle(t *testing.T) {
 
 	// 8. Role-Based Access Control (Owner vs Staff)
 	t.Run("Role Authorization in Tenant", func(t *testing.T) {
-		// Register Carol first
-		carolReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-			"email":    carolEmail,
-			"password": "CarolsPassword123!",
-			"fullName": "Carol Cashier",
-		})
-		if carolReg.Code != http.StatusCreated {
-			t.Fatalf("carol register status = %d", carolReg.Code)
-		}
-		var carolResp authResponseEnvelope
-		_ = json.Unmarshal(carolReg.Body.Bytes(), &carolResp)
+		// Register & verify Carol first
+		carolResp, _ := registerVerifyAndLogin(t, handler, carolEmail, "CarolsPassword123!", "Carol Cashier", "")
 		carolToken := carolResp.Data.AccessToken
 
 		// Alice (Owner) invites Carol to Alice's Bakery as 'staff'
@@ -665,20 +759,8 @@ func TestProfileSecuritySessionsSupportAndContact(t *testing.T) {
 	initialPass := "StrongPass!123"
 	updatedPass := "NewStrongPass!456"
 
-	// Register Alice and Bob (creates default businesses too).
-	regAlice := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
-		"email":        aliceEmail,
-		"password":     initialPass,
-		"fullName":     "Alice Account",
-		"businessName": "Alice Workspace",
-	})
-	if regAlice.Code != http.StatusCreated {
-		t.Fatalf("register alice failed: %d (%s)", regAlice.Code, regAlice.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	if err := json.NewDecoder(regAlice.Body).Decode(&aliceAuth); err != nil {
-		t.Fatalf("decode alice register: %v", err)
-	}
+	// Register, verify, and log in Alice and Bob (creates default businesses too).
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, aliceEmail, initialPass, "Alice Account", "Alice Workspace")
 
 	// Second login for Alice creates a second active refresh session.
 	loginAlice2 := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
@@ -696,20 +778,9 @@ func TestProfileSecuritySessionsSupportAndContact(t *testing.T) {
 	if len(aliceSession2Cookies) == 0 {
 		t.Fatalf("expected refresh cookie on login")
 	}
+	_ = aliceAuth
 
-	regBob := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]any{
-		"email":        bobEmail,
-		"password":     initialPass,
-		"fullName":     "Bob Account",
-		"businessName": "Bob Workspace",
-	})
-	if regBob.Code != http.StatusCreated {
-		t.Fatalf("register bob failed: %d (%s)", regBob.Code, regBob.Body.String())
-	}
-	var bobAuth authResponseEnvelope
-	if err := json.NewDecoder(regBob.Body).Decode(&bobAuth); err != nil {
-		t.Fatalf("decode bob register: %v", err)
-	}
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, initialPass, "Bob Account", "Bob Workspace")
 
 	// Fetch Alice and Bob memberships (/api/v1/me) to obtain their business IDs.
 	meAliceRec := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceAuth2.Data.AccessToken, nil)
@@ -959,7 +1030,7 @@ func TestCookieCSRFAndAuthEmailTokens(t *testing.T) {
 		t.Fatal("expected X-CSRF-Token response header on /auth/csrf")
 	}
 
-	// 2. Register user and verify auth + CSRF cookies are issued alongside email_verification token row
+	// 2. Register user as unverified without issuing auth cookies, and persist email_verification token row
 	regRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
 		"email":        email,
 		"password":     "StrongPass!123",
@@ -969,12 +1040,64 @@ func TestCookieCSRFAndAuthEmailTokens(t *testing.T) {
 	if regRec.Code != http.StatusCreated {
 		t.Fatalf("register status = %d, want 201; body=%s", regRec.Code, regRec.Body.String())
 	}
-	var regAuth authResponseEnvelope
-	if err := json.Unmarshal(regRec.Body.Bytes(), &regAuth); err != nil {
+	for _, c := range regRec.Result().Cookies() {
+		if (c.Name == httpserver.AccessCookieName || c.Name == httpserver.RefreshCookieName) && c.Value != "" {
+			t.Fatalf("expected no session cookie on unverified register, got %+v", c)
+		}
+	}
+	var regResp registerResponseEnvelope
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
 		t.Fatalf("unmarshal register response: %v", err)
 	}
 
-	cookies := regRec.Result().Cookies()
+	var verifyTokenCount int
+	if err := db.RawPool().QueryRow(
+		context.Background(),
+		`SELECT COUNT(*) FROM auth_tokens WHERE user_id = $1 AND token_type = 'email_verification' AND consumed_at IS NULL`,
+		regResp.Data.User.ID,
+	).Scan(&verifyTokenCount); err != nil || verifyTokenCount < 1 {
+		t.Fatalf("expected persisted email_verification token on register, count=%d err=%v", verifyTokenCount, err)
+	}
+
+	// 2b. Unauthenticated resend-verification persists another token & blocked unverified business access
+	resendUnauthRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/resend-verification", "", map[string]string{
+		"email": email,
+	})
+	if resendUnauthRec.Code != http.StatusOK {
+		t.Fatalf("unauth resend-verification status = %d, want 200; body=%s", resendUnauthRec.Code, resendUnauthRec.Body.String())
+	}
+
+	// Mint a JWT for the unverified user to verify backend /businesses protection
+	unverifiedJWT, err := security.GenerateAccessToken(regResp.Data.User.ID, email, []byte("test-suite-jwt-secret-key-at-least-32-chars-long"), 15*time.Minute)
+	if err != nil {
+		t.Fatalf("mint unverified test JWT: %v", err)
+	}
+	blockedBizList := doRequest(t, handler, http.MethodGet, "/api/v1/businesses", unverifiedJWT, nil)
+	if blockedBizList.Code != http.StatusForbidden || !strings.Contains(blockedBizList.Body.String(), "email_not_verified") {
+		t.Fatalf("expected 403 email_not_verified on GET /businesses for unverified user, got %d (%s)", blockedBizList.Code, blockedBizList.Body.String())
+	}
+
+	// 2c. Verify email and login to receive auth + CSRF cookies
+	latestTok := capturedAuthEmails.LatestVerificationToken(email)
+	verifyRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/verify-email", "", map[string]string{
+		"token": latestTok,
+	})
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify-email status = %d, want 200; body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	loginRec := doRequest(t, handler, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"email":    email,
+		"password": "StrongPass!123",
+	})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login status = %d, want 200; body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	var regAuth authResponseEnvelope
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &regAuth); err != nil {
+		t.Fatalf("unmarshal login response: %v", err)
+	}
+
+	cookies := loginRec.Result().Cookies()
 	var csrfToken string
 	for _, c := range cookies {
 		if c.Name == httpserver.CSRFCookieName {
@@ -982,16 +1105,7 @@ func TestCookieCSRFAndAuthEmailTokens(t *testing.T) {
 		}
 	}
 	if csrfToken == "" {
-		t.Fatal("expected aibos_csrf_token cookie on register")
-	}
-
-	var verifyTokenCount int
-	if err := db.RawPool().QueryRow(
-		context.Background(),
-		`SELECT COUNT(*) FROM auth_tokens WHERE user_id = $1 AND token_type = 'email_verification' AND consumed_at IS NULL`,
-		regAuth.Data.User.ID,
-	).Scan(&verifyTokenCount); err != nil || verifyTokenCount < 1 {
-		t.Fatalf("expected persisted email_verification token on register, count=%d err=%v", verifyTokenCount, err)
+		t.Fatal("expected aibos_csrf_token cookie on login")
 	}
 
 	// 3. Cookie-only mutation on /me without X-CSRF-Token must fail 403 csrf_invalid

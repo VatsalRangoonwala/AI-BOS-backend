@@ -173,7 +173,7 @@ POST   /webhooks/razorpay
 
 ## Authentication contract
 
-Use secure cookies (`aibos_access_token` `SameSite=Lax`, `aibos_refresh_token` `SameSite=Strict`) for browser sessions, or short-lived Bearer JWTs (`Authorization: Bearer ...`) for API clients. Do not put refresh tokens in localStorage. Cookie-authenticated mutating requests (`POST`, `PUT`, `PATCH`, `DELETE` without an explicit `Authorization: Bearer` header) require double-submit CSRF protection: send `X-CSRF-Token` matching the `aibos_csrf_token` cookie issued on `GET /auth/csrf`, `/auth/register`, `/auth/login`, or `/auth/refresh`. Include the active business ID in the URL path and authorize it against membership every time.
+Use secure cookies (`aibos_access_token` `SameSite=Lax`, `aibos_refresh_token` `SameSite=Strict`) for browser sessions, or short-lived Bearer JWTs (`Authorization: Bearer ...`) for API clients. Do not put refresh tokens in localStorage. `POST /auth/register` creates an `unverified` account and dispatches an email verification link without issuing active session tokens; `POST /auth/login` and `/businesses/**` require a verified active account (`403 email_not_verified` until verified). `POST /auth/resend-verification` supports both authenticated callers and unauthenticated `{ "email" }` requests (rate-limited per IP and account with anti-enumeration responses). Cookie-authenticated mutating requests (`POST`, `PUT`, `PATCH`, `DELETE` without an explicit `Authorization: Bearer` header) require double-submit CSRF protection: send `X-CSRF-Token` matching the `aibos_csrf_token` cookie issued on `GET /auth/csrf`, `/auth/login`, or `/auth/refresh`. Include the active business ID in the URL path and authorize it against membership every time.
 
 ## SSE assistant contract
 

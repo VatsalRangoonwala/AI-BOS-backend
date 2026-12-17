@@ -93,6 +93,7 @@ func run(bootstrapLogger *slog.Logger) error {
 	isLocalOrTest := cfg.App.Environment == config.EnvironmentLocal || cfg.App.Environment == config.EnvironmentTest
 	notifRepo := notifications.NewRepository(database.RawPool())
 	notifProviders := notifications.NewProviderBundle(cfg.Notification, isLocalOrTest)
+	notifications.LogEmailProviderStatus(logger, cfg.Notification, isLocalOrTest)
 	notifService := notifications.NewService(notifRepo, notifProviders)
 	subRepo := subscriptions.NewRepository(database.RawPool())
 	subService := subscriptions.NewService(subRepo, cfg.Razorpay, cfg.AI, isLocalOrTest, subscriptions.ServiceOptions{

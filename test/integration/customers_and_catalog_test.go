@@ -55,18 +55,8 @@ func TestCustomersAndCatalogLifecycle(t *testing.T) {
 	aliceEmail := fmt.Sprintf("alice_cc_%s@example.com", uniqueSuffix)
 	bobEmail := fmt.Sprintf("bob_cc_%s@example.com", uniqueSuffix)
 
-	// Register Alice with Business A
-	aliceReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        aliceEmail,
-		"password":     "PasswordAlice123!",
-		"fullName":     "Alice Merchant",
-		"businessName": "Alice Store",
-	})
-	if aliceReg.Code != http.StatusCreated {
-		t.Fatalf("alice register status = %d; body = %s", aliceReg.Code, aliceReg.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	_ = json.Unmarshal(aliceReg.Body.Bytes(), &aliceAuth)
+	// Register & verify Alice with Business A
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, aliceEmail, "PasswordAlice123!", "Alice Merchant", "Alice Store")
 	aliceToken := aliceAuth.Data.AccessToken
 
 	aliceMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
@@ -74,18 +64,8 @@ func TestCustomersAndCatalogLifecycle(t *testing.T) {
 	_ = json.Unmarshal(aliceMe.Body.Bytes(), &aliceMeResp)
 	aliceBizID := aliceMeResp.Data.Memberships[0].BusinessID
 
-	// Register Bob with Business B
-	bobReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        bobEmail,
-		"password":     "PasswordBob123!",
-		"fullName":     "Bob Competitor",
-		"businessName": "Bob Store",
-	})
-	if bobReg.Code != http.StatusCreated {
-		t.Fatalf("bob register status = %d; body = %s", bobReg.Code, bobReg.Body.String())
-	}
-	var bobAuth authResponseEnvelope
-	_ = json.Unmarshal(bobReg.Body.Bytes(), &bobAuth)
+	// Register & verify Bob with Business B
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "PasswordBob123!", "Bob Competitor", "Bob Store")
 	bobToken := bobAuth.Data.AccessToken
 
 	bobMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobToken, nil)

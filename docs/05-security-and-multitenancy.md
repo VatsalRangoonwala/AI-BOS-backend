@@ -8,7 +8,7 @@ Protect against credential theft, session replay, cross-tenant IDOR, privilege e
 
 - Hash passwords with Argon2id using parameters benchmarked on the production instance.
 - Normalize emails for lookup and uniqueness while preserving display form.
-- Require email verification before sensitive business actions.
+- Require email verification before sign-in, session refresh, and business workspace access (`status = 'active'` and `verified_at IS NOT NULL`).
 - Use short-lived access tokens and rotating, hashed refresh sessions.
 - Revoke a session on logout, password reset, suspicious reuse, or admin action.
 - Rate-limit registration, login, verification, reset, and assistant endpoints per IP and account.

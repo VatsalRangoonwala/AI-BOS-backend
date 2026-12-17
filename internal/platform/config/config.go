@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -113,9 +115,13 @@ type AnalyticsConfig struct {
 }
 
 type NotificationConfig struct {
+	EmailProvider         string
 	ResendAPIKey          string
 	ResendBaseURL         string
 	EmailFrom             string
+	SMTPAddr              string
+	SMTPUsername          string
+	SMTPPassword          string
 	WhatsAppAccessToken   string
 	WhatsAppPhoneNumberID string
 	WhatsAppBaseURL       string
@@ -268,9 +274,13 @@ func LoadFrom(lookup LookupFunc) (Config, error) {
 			CacheTTL: parseDuration(lookup, "ANALYTICS_CACHE_TTL", "15s", &validationErrors),
 		},
 		Notification: NotificationConfig{
+			EmailProvider:         strings.ToLower(strings.TrimSpace(valueOrDefault(lookup, "EMAIL_PROVIDER", "auto"))),
 			ResendAPIKey:          valueOrDefault(lookup, "RESEND_API_KEY", ""),
 			ResendBaseURL:         valueOrDefault(lookup, "RESEND_BASE_URL", "https://api.resend.com"),
 			EmailFrom:             valueOrDefault(lookup, "EMAIL_FROM", "AI-BOS <noreply@aibos.local>"),
+			SMTPAddr:              strings.TrimSpace(valueOrDefault(lookup, "SMTP_ADDR", "")),
+			SMTPUsername:          strings.TrimSpace(valueOrDefault(lookup, "SMTP_USERNAME", "")),
+			SMTPPassword:          valueOrDefault(lookup, "SMTP_PASSWORD", ""),
 			WhatsAppAccessToken:   valueOrDefault(lookup, "WHATSAPP_ACCESS_TOKEN", ""),
 			WhatsAppPhoneNumberID: valueOrDefault(lookup, "WHATSAPP_PHONE_NUMBER_ID", ""),
 			WhatsAppBaseURL:       valueOrDefault(lookup, "WHATSAPP_BASE_URL", "https://graph.facebook.com/v21.0"),
@@ -524,9 +534,7 @@ func validate(cfg *Config, validationErrors *[]error) {
 	if cfg.AI.RequestTimeout > cfg.AI.StreamTimeout {
 		*validationErrors = append(*validationErrors, fmt.Errorf("AI_TIMEOUT must not exceed AI_STREAM_TIMEOUT"))
 	}
-	if cfg.Notification.ResendAPIKey != "" && strings.TrimSpace(cfg.Notification.EmailFrom) == "" {
-		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must not be empty when RESEND_API_KEY is set"))
-	}
+	validateEmailConfig(cfg.Notification, cfg.App.Environment, validationErrors)
 	if (cfg.Notification.WhatsAppAccessToken != "") != (cfg.Notification.WhatsAppPhoneNumberID != "") {
 		*validationErrors = append(*validationErrors, fmt.Errorf("WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured together"))
 	}
@@ -697,6 +705,58 @@ func validateStorage(cfg *StorageConfig, environment Environment, validationErro
 		}
 		if cfg.SecretKey == "" {
 			*validationErrors = append(*validationErrors, fmt.Errorf("STORAGE_SECRET_KEY is required when S3 storage is enabled"))
+		}
+	}
+}
+
+func validateEmailConfig(cfg NotificationConfig, environment Environment, validationErrors *[]error) {
+	switch cfg.EmailProvider {
+	case "", "auto", "resend", "smtp":
+	default:
+		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_PROVIDER must be one of auto, resend, smtp"))
+	}
+
+	if cfg.SMTPAddr != "" {
+		host, port, err := net.SplitHostPort(cfg.SMTPAddr)
+		if err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("SMTP_ADDR must be a valid host:port address"))
+		}
+	}
+
+	if cfg.EmailProvider == "resend" && strings.TrimSpace(cfg.ResendAPIKey) == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("RESEND_API_KEY is required when EMAIL_PROVIDER=resend"))
+	}
+	if cfg.EmailProvider == "smtp" && strings.TrimSpace(cfg.SMTPAddr) == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("SMTP_ADDR is required when EMAIL_PROVIDER=smtp"))
+	}
+	if environment == EnvironmentProduction && (cfg.EmailProvider == "smtp" || cfg.SMTPAddr != "") {
+		*validationErrors = append(*validationErrors, fmt.Errorf("SMTP email transport is not permitted in production; configure Resend"))
+	}
+
+	activeEmailTransport := strings.TrimSpace(cfg.ResendAPIKey) != "" || strings.TrimSpace(cfg.SMTPAddr) != "" || cfg.EmailProvider == "resend" || cfg.EmailProvider == "smtp"
+	if !activeEmailTransport {
+		return
+	}
+
+	from := strings.TrimSpace(cfg.EmailFrom)
+	if from == "" {
+		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must not be empty when an email provider is configured"))
+		return
+	}
+	parsedFrom, err := mail.ParseAddress(from)
+	if err != nil || !strings.Contains(parsedFrom.Address, "@") {
+		*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must be a valid email sender address"))
+		return
+	}
+
+	if environment == EnvironmentProduction && strings.TrimSpace(cfg.ResendAPIKey) != "" {
+		parts := strings.SplitN(strings.ToLower(strings.TrimSpace(parsedFrom.Address)), "@", 2)
+		domain := ""
+		if len(parts) == 2 {
+			domain = parts[1]
+		}
+		if domain == "" || domain == "localhost" || domain == "aibos.local" || strings.HasSuffix(domain, ".local") || domain == "resend.dev" || domain == "example.com" {
+			*validationErrors = append(*validationErrors, fmt.Errorf("EMAIL_FROM must use a verified non-sandbox domain in production"))
 		}
 	}
 }

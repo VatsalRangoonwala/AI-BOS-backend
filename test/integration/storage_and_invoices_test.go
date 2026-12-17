@@ -186,7 +186,18 @@ func TestS3ObjectStorageInvoicePDFEndToEnd(t *testing.T) {
 		Invoices:  invoices.NewHandler(invSvc).Routes(),
 	})
 
-	idSvc := identity.NewService(identity.NewRepository(db.RawPool()), bizRepo, auditRepo, jwtSecret, 15*time.Minute, 24*time.Hour)
+	idSvc := identity.NewService(
+		identity.NewRepository(db.RawPool()),
+		bizRepo,
+		auditRepo,
+		jwtSecret,
+		15*time.Minute,
+		24*time.Hour,
+		identity.ServiceOptions{
+			EmailSender: capturedAuthEmails,
+			FrontendURL: "http://localhost:3000",
+		},
+	)
 	idHandler := identity.NewHandler(idSvc, bizSvc, rateLimiter, false)
 
 	srv := httpserver.New(httpserver.Config{
@@ -210,17 +221,7 @@ func TestS3ObjectStorageInvoicePDFEndToEnd(t *testing.T) {
 	handler := srv.Handler()
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	aliceReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        fmt.Sprintf("s3_alice_%s@example.com", suffix),
-		"password":     "StoragePass!123",
-		"fullName":     "Alice Storage",
-		"businessName": "Alice Storage Co",
-	})
-	if aliceReg.Code != http.StatusCreated {
-		t.Fatalf("alice register = %d: %s", aliceReg.Code, aliceReg.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	_ = json.Unmarshal(aliceReg.Body.Bytes(), &aliceAuth)
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, fmt.Sprintf("s3_alice_%s@example.com", suffix), "StoragePass!123", "Alice Storage", "Alice Storage Co")
 	aliceToken := aliceAuth.Data.AccessToken
 
 	aliceMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
@@ -228,14 +229,7 @@ func TestS3ObjectStorageInvoicePDFEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(aliceMe.Body.Bytes(), &aliceMeResp)
 	aliceBizID := aliceMeResp.Data.Memberships[0].BusinessID
 
-	bobReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        fmt.Sprintf("s3_bob_%s@example.com", suffix),
-		"password":     "StoragePass!123",
-		"fullName":     "Bob Storage",
-		"businessName": "Bob Storage Co",
-	})
-	var bobAuth authResponseEnvelope
-	_ = json.Unmarshal(bobReg.Body.Bytes(), &bobAuth)
+	bobAuth, _ := registerVerifyAndLogin(t, handler, fmt.Sprintf("s3_bob_%s@example.com", suffix), "StoragePass!123", "Bob Storage", "Bob Storage Co")
 	bobToken := bobAuth.Data.AccessToken
 
 	custRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/customers", aliceToken, map[string]any{

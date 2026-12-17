@@ -15,6 +15,7 @@ var (
 	ErrInvitationNotFound    = errors.New("invitation not found")
 	ErrInvitationNotPending  = errors.New("invitation is no longer pending")
 	ErrBusinessSuspended     = errors.New("business is suspended")
+	ErrEmailNotVerified      = errors.New("email address is not verified")
 	ErrInvalidIdempotencyKey = errors.New("idempotency key cannot exceed 128 characters")
 	ErrIdempotencyConflict   = errors.New("idempotency key reused with different request")
 )

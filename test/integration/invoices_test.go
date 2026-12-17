@@ -48,17 +48,7 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 	aliceEmail := fmt.Sprintf("alice_inv_%s@example.com", suffix)
 	bobEmail := fmt.Sprintf("bob_inv_%s@example.com", suffix)
 
-	aliceReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        aliceEmail,
-		"password":     "PasswordAlice123!",
-		"fullName":     "Alice Merchant",
-		"businessName": "Alice Electronics",
-	})
-	if aliceReg.Code != http.StatusCreated {
-		t.Fatalf("alice register = %d: %s", aliceReg.Code, aliceReg.Body.String())
-	}
-	var aliceAuth authResponseEnvelope
-	_ = json.Unmarshal(aliceReg.Body.Bytes(), &aliceAuth)
+	aliceAuth, _ := registerVerifyAndLogin(t, handler, aliceEmail, "PasswordAlice123!", "Alice Merchant", "Alice Electronics")
 	aliceToken := aliceAuth.Data.AccessToken
 
 	aliceMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", aliceToken, nil)
@@ -66,17 +56,7 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 	_ = json.Unmarshal(aliceMe.Body.Bytes(), &aliceMeResp)
 	aliceBizID := aliceMeResp.Data.Memberships[0].BusinessID
 
-	bobReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email":        bobEmail,
-		"password":     "PasswordBob123!",
-		"fullName":     "Bob Competitor",
-		"businessName": "Bob Mart",
-	})
-	if bobReg.Code != http.StatusCreated {
-		t.Fatalf("bob register = %d: %s", bobReg.Code, bobReg.Body.String())
-	}
-	var bobAuth authResponseEnvelope
-	_ = json.Unmarshal(bobReg.Body.Bytes(), &bobAuth)
+	bobAuth, _ := registerVerifyAndLogin(t, handler, bobEmail, "PasswordBob123!", "Bob Competitor", "Bob Mart")
 	bobToken := bobAuth.Data.AccessToken
 
 	bobMe := doRequest(t, handler, http.MethodGet, "/api/v1/me", bobToken, nil)
@@ -449,16 +429,7 @@ func TestInvoicesLifecycleConcurrencyAndIsolation(t *testing.T) {
 
 	t.Run("Staff Can Issue Invoice But Cannot Void Invoice", func(t *testing.T) {
 		staffEmail := fmt.Sprintf("carol_inv_%s@example.com", suffix)
-		staffReg := doRequest(t, handler, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-			"email":    staffEmail,
-			"password": "PasswordStaff123!",
-			"fullName": "Carol Staff",
-		})
-		if staffReg.Code != http.StatusCreated {
-			t.Fatalf("staff register = %d: %s", staffReg.Code, staffReg.Body.String())
-		}
-		var staffAuth authResponseEnvelope
-		_ = json.Unmarshal(staffReg.Body.Bytes(), &staffAuth)
+		staffAuth, _ := registerVerifyAndLogin(t, handler, staffEmail, "PasswordStaff123!", "Carol Staff", "")
 		staffToken := staffAuth.Data.AccessToken
 
 		inviteRec := doRequest(t, handler, http.MethodPost, "/api/v1/businesses/"+aliceBizID+"/invitations", aliceToken, map[string]string{
